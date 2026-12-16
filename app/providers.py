@@ -1,0 +1,88 @@
+"""외부 API 호출. 키는 ~/claude/key.env(공유)에서 읽고, 프로젝트 key.env에 값이 있으면 그것이 이긴다."""
+from pathlib import Path
+
+import httpx
+
+from .geo import from_katec, route_from_kakao, to_katec
+
+
+def load_keys(path):
+    """key=value 형식. 빈 줄과 # 주석은 무시."""
+    keys = {}
+    if path.exists():
+        for line in path.read_text(encoding="utf-8").splitlines():
+            line = line.strip()
+            if line and not line.startswith("#") and "=" in line:
+                k, v = line.split("=", 1)
+                keys[k.strip()] = v.strip()
+    return keys
+
+
+def merged_keys(shared, local):
+    """빈 값은 공유 키를 덮지 않는다."""
+    return load_keys(shared) | {k: v for k, v in load_keys(local).items() if v}
+
+
+_KEYS = merged_keys(Path.home() / "claude" / "key.env",
+                    Path(__file__).resolve().parent.parent / "key.env")
+KAKAO_KEY = _KEYS.get("kakao_rest_api", "")
+OPINET_KEY = _KEYS.get("opinet_api", "")
+HOME_ADDRESS = _KEYS.get("home_address", "")  # 공개 저장소에 올라가지 않게 key.env에 둔다
+_kakao_headers = lambda: {"Authorization": f"KakaoAK {KAKAO_KEY}"}
+
+
+def geocode(query):
+    """장소명·주소 → (lng, lat). 키워드 검색에 없으면(상호 없는 주소) 주소 검색."""
+    for kind, name in (("keyword", "place_name"), ("address", "address_name")):
+        r = httpx.get(f"https://dapi.kakao.com/v2/local/search/{kind}.json",
+                      params={"query": query, "size": 1}, headers=_kakao_headers(), timeout=10)
+        r.raise_for_status()
+        docs = r.json()["documents"]
+        if docs:
+            return float(docs[0]["x"]), float(docs[0]["y"]), docs[0][name]
+    raise ValueError(f"장소를 찾지 못함: {query}")
+
+
+def directions(origin, dest, priority="RECOMMEND", avoid_toll=False):
+    params = {"origin": f"{origin[0]},{origin[1]}", "destination": f"{dest[0]},{dest[1]}",
+              "priority": priority}
+    if avoid_toll:
+        params["avoid"] = "toll"
+    r = httpx.get("https://apis-navi.kakaomobility.com/v1/directions",
+                  params=params, headers=_kakao_headers(), timeout=15)
+    r.raise_for_status()
+    return route_from_kakao(r.json())
+
+
+def places(pt, radius_m, category, query=""):
+    """카카오 로컬: query가 있으면 키워드+분류, 없으면 분류 검색. 거리순."""
+    params = {"x": pt[0], "y": pt[1], "radius": min(radius_m, 20000),
+              "sort": "distance", "category_group_code": category, "size": 15}
+    if query:
+        params["query"] = query
+        url = "https://dapi.kakao.com/v2/local/search/keyword.json"
+    else:
+        url = "https://dapi.kakao.com/v2/local/search/category.json"
+    r = httpx.get(url, params=params, headers=_kakao_headers(), timeout=10)
+    r.raise_for_status()
+    return [{"name": d["place_name"], "category": d["category_name"],
+             "address": d["road_address_name"] or d["address_name"],
+             "lng": float(d["x"]), "lat": float(d["y"]),
+             "dist_m": int(d["distance"] or 0), "url": d["place_url"]}
+            for d in r.json()["documents"]]
+
+
+def gas_stations(pt, radius_m, fuel_code):
+    """오피넷 반경 내 주유소(최대 5km). fuel_code: B027 휘발유, D047 경유, K015 LPG."""
+    x, y = to_katec(*pt)
+    r = httpx.get("http://www.opinet.co.kr/api/aroundAll.do",
+                  params={"code": OPINET_KEY, "x": x, "y": y, "radius": min(radius_m, 5000),
+                          "sort": 1, "prodcd": fuel_code, "out": "json"}, timeout=10)
+    r.raise_for_status()
+    out = []
+    for o in r.json()["RESULT"]["OIL"]:
+        lng, lat = from_katec(float(o["GIS_X_COOR"]), float(o["GIS_Y_COOR"]))
+        out.append({"id": o["UNI_ID"], "name": o["OS_NM"], "brand": o["POLL_DIV_CD"],
+                    "price": int(float(o["PRICE"])), "dist_m": int(float(o["DISTANCE"])),
+                    "lng": lng, "lat": lat})
+    return out

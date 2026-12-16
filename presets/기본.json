@@ -1,0 +1,8 @@
+{
+  "route": {"priority": "RECOMMEND", "avoid_toll": false},
+  "vehicle": {"fuel": "B027", "tank_l": 67, "km_per_l": 10},
+  "fuel": {"threshold_pct": 25, "max_detour_km": 2, "search_window_km": 40, "brands": ["SKE"]},
+  "meal": {"times": ["12:00", "18:00"], "radius_km": 3, "query": ""},
+  "lodging": {"daily_drive_h": 5, "radius_km": 5, "query": "", "next_day_depart": "09:00"},
+  "top_n": 5
+}

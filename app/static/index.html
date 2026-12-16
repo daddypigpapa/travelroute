@@ -1,0 +1,170 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>여행 루트</title>
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/leaflet@1.9.4/dist/leaflet.css">
+<script src="https://cdn.jsdelivr.net/npm/leaflet@1.9.4/dist/leaflet.js"></script>
+<style>
+  body { margin: 0; font: 14px/1.5 system-ui, sans-serif; display: flex; height: 100vh; }
+  #side { width: 360px; overflow-y: auto; padding: 12px; box-sizing: border-box; border-right: 1px solid #ddd; }
+  #map { flex: 1; background: #aad3df; }
+  .country { color: #8d7b93; font-size: 15px; white-space: nowrap; }
+  fieldset { border: 1px solid #ddd; border-radius: 6px; margin: 0 0 10px; padding: 8px; }
+  legend { font-weight: 600; }
+  label { display: flex; justify-content: space-between; gap: 8px; margin: 3px 0; }
+  input, select { width: 150px; }
+  button { width: 100%; padding: 8px; margin: 4px 0; }
+  h3 { margin: 14px 0 4px; }
+  .c { margin: 2px 0 6px 8px; font-size: 13px; }
+  .err { color: #c00; }
+  @media (max-width: 700px) { body { flex-direction: column; } #side { width: 100%; height: 55vh; } }
+</style>
+</head>
+<body>
+<div id="side">
+  <fieldset><legend>여행</legend>
+    <label>출발 <input id="origin" placeholder="집 주소나 장소명"></label>
+    <label>도착 <input id="destination" placeholder="강릉역"></label>
+    <label>출발 시각 <input id="depart" type="datetime-local"></label>
+    <label>출발 시 잔량(%) <input id="start_fuel_pct" type="number" value="100"></label>
+  </fieldset>
+  <fieldset><legend>규칙 프리셋</legend>
+    <label>프리셋 <select id="preset"></select></label>
+    <label>경로 <select data-k="route.priority">
+      <option value="RECOMMEND">추천</option><option value="TIME">최단시간</option><option value="DISTANCE">최단거리</option></select></label>
+    <label>유료도로 회피 <input type="checkbox" data-k="route.avoid_toll"></label>
+    <label>유종 <select data-k="vehicle.fuel">
+      <option value="B027">휘발유</option><option value="D047">경유</option><option value="K015">LPG</option></select></label>
+    <label>탱크(L) <input type="number" data-k="vehicle.tank_l"></label>
+    <label>연비(km/L) <input type="number" step="0.1" data-k="vehicle.km_per_l"></label>
+    <label>주유 기준 잔량(%) <input type="number" data-k="fuel.threshold_pct"></label>
+    <label>최대 우회(km) <input type="number" step="0.5" data-k="fuel.max_detour_km"></label>
+    <label>주유 탐색 구간(km) <input type="number" data-k="fuel.search_window_km"></label>
+    <label>브랜드(쉼표) <input data-k="fuel.brands" data-list placeholder="SKE,GSC,HDO,SOL"></label>
+    <label>식사 시각(쉼표) <input data-k="meal.times" data-list></label>
+    <label>식당 반경(km) <input type="number" data-k="meal.radius_km"></label>
+    <label>음식 종류 <input data-k="meal.query" placeholder="예: 국밥"></label>
+    <label>하루 운전 상한(h) <input type="number" step="0.5" data-k="lodging.daily_drive_h"></label>
+    <label>숙소 반경(km) <input type="number" data-k="lodging.radius_km"></label>
+    <label>숙소 종류 <input data-k="lodging.query" placeholder="예: 호텔"></label>
+    <label>다음날 출발 <input type="time" data-k="lodging.next_day_depart"></label>
+    <label>후보 수 <input type="number" data-k="top_n"></label>
+    <button id="save">다른 이름으로 프리셋 저장</button>
+  </fieldset>
+  <button id="go">루트 검색</button>
+  <div id="out"></div>
+</div>
+<div id="map"></div>
+<script>
+const map = L.map('map', {minZoom: 6}).setView([36.3, 128.0], 7);
+// 로딩 속도: 상세 타일은 대한민국 범위만 받고, 이웃 나라는 지명 없는 벡터 윤곽으로 그린다
+L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png',
+  {bounds: [[33.0, 124.5], [38.7, 131.0]], attribution: '© OpenStreetMap, Natural Earth'}).addTo(map);
+map.createPane('under').style.zIndex = 150;   // 타일 아래: 북한·중국 등 (휴전선 부근 상세 타일을 가리지 않게)
+map.createPane('over').style.zIndex = 250;    // 타일 위: 일본 (범위 안에 걸친 규슈 지명을 덮는다)
+async function drawNeighbors() {
+  const [topo, {feature}] = await Promise.all([
+    fetch('https://cdn.jsdelivr.net/npm/world-atlas@2.0.2/countries-50m.json').then(r => r.json()),
+    import('https://cdn.jsdelivr.net/npm/topojson-client@3.1.0/+esm')]);
+  const all = feature(topo, topo.objects.countries).features;
+  const draw = (ids, pane) => L.geoJSON(all.filter(f => ids.includes(f.id)), {pane, interactive: false,
+    style: {color: '#b9a9bd', weight: 1, fillColor: '#f2efe9', fillOpacity: 1}}).addTo(map);
+  draw(['156', '158', '408', '496', '643'], 'under');  // 중국·대만·북한·몽골·러시아
+  // 대한해협 동쪽의 상세 타일(규슈·대마도 지명)을 바다색으로 덮고 일본 윤곽을 얹는다
+  L.polygon([[36.2, 136], [36.2, 131.4], [34.85, 129.35], [34.1, 128.9], [31, 127.6], [31, 136]],
+    {pane: 'over', interactive: false, stroke: false, fillColor: '#aad3df', fillOpacity: 1}).addTo(map);
+  draw(['392'], 'over');                               // 일본
+  for (const [name, at] of [['중국', [36.4, 118]], ['북한', [41.5, 127.8]], ['일본', [35.3, 134]]])
+    L.marker(at, {interactive: false, icon: L.divIcon({className: 'country', html: name, iconSize: null})}).addTo(map);
+}
+drawNeighbors();
+const layer = L.layerGroup().addTo(map);
+let presets = {};
+const $ = id => document.getElementById(id);
+const fields = [...document.querySelectorAll('[data-k]')];
+const get = (o, k) => k.split('.').reduce((a, p) => a[p], o);
+const set = (o, k, v) => { const ps = k.split('.'); ps.slice(0, -1).reduce((a, p) => a[p], o)[ps.at(-1)] = v; };
+
+function fill(r) {
+  for (const f of fields) {
+    const v = get(r, f.dataset.k);
+    if (f.type === 'checkbox') f.checked = v; else f.value = 'list' in f.dataset ? v.join(',') : v;
+  }
+}
+function collect() {
+  const r = structuredClone(presets[$('preset').value]);
+  for (const f of fields) {
+    let v = f.type === 'checkbox' ? f.checked : f.value;
+    if ('list' in f.dataset) v = v.split(',').map(s => s.trim()).filter(Boolean);
+    else if (f.type === 'number') v = Number(v);
+    set(r, f.dataset.k, v);
+  }
+  return r;
+}
+async function loadPresets(sel) {
+  presets = await (await fetch('/api/presets')).json();
+  $('preset').innerHTML = Object.keys(presets).map(n => `<option>${n}</option>`).join('');
+  if (sel) $('preset').value = sel;
+  fill(presets[$('preset').value]);
+}
+$('preset').onchange = () => fill(presets[$('preset').value]);
+$('save').onclick = async () => {
+  const name = prompt('프리셋 이름'); if (!name) return;
+  const res = await fetch(`/api/presets/${encodeURIComponent(name)}`, {method: 'PUT',
+    headers: {'Content-Type': 'application/json'}, body: JSON.stringify(collect())});
+  if (!res.ok) { alert((await res.json()).detail); return; }
+  loadPresets(name);
+};
+
+const esc = s => String(s ?? '').replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'})[c]);
+const link = c => c.url ? `<a href="${esc(c.url)}" target="_blank">${esc(c.name)}</a>` : esc(c.name);
+function marker(c, color, text) {
+  L.circleMarker([c.lat, c.lng], {radius: 6, color}).bindPopup(text).addTo(layer);
+}
+
+$('go').onclick = async () => {
+  // 화면에서 바꾼 옵션을 임시 프리셋으로 저장해 검색에 쓴다
+  await fetch('/api/presets/_현재', {method: 'PUT', headers: {'Content-Type': 'application/json'},
+    body: JSON.stringify(collect())});
+  $('out').textContent = '검색 중…';
+  const res = await fetch('/api/plan', {method: 'POST', headers: {'Content-Type': 'application/json'},
+    body: JSON.stringify({origin: $('origin').value, destination: $('destination').value,
+      depart: $('depart').value, start_fuel_pct: Number($('start_fuel_pct').value), preset: '_현재'})});
+  const d = await res.json();
+  if (!res.ok) { $('out').innerHTML = `<p class="err">${esc(typeof d.detail === 'string' ? d.detail : '입력값을 확인하세요')}</p>`; return; }
+  layer.clearLayers();
+  const line = L.polyline(d.path.map(([x, y]) => [y, x]), {color: '#2563eb'}).addTo(layer);
+  map.fitBounds(line.getBounds());
+  let h = `<h3>요약</h3>${esc(d.origin[2])} → ${esc(d.destination[2])}<br>${d.summary.km}km · 운전 ${Math.floor(d.summary.drive_min/60)}시간 ${d.summary.drive_min%60}분 · ${d.summary.days}일`;
+  const num = k => Number(document.querySelector(`[data-k="${k}"]`).value);
+  if (!d.lodging.length) h += `<h3>🛏 숙소</h3><div class="c">필요 없음: 운전이 하루 상한 ${num('lodging.daily_drive_h')}시간 이내입니다.</div>`;
+  d.fuel.forEach((f, i) => {
+    h += f.needed ? `<h3>⛽ 주유 ${i+1} (${f.limit_km}km 전에)</h3>`
+      : `<h3>⛽ 주유 참고 (도착 전 ${num('fuel.search_window_km')}km 구간)</h3><div class="c">꼭 넣을 필요 없음: 잔량 ${num('fuel.threshold_pct')}%가 되기 전에 도착합니다.</div>`;
+    if (!f.candidates.length) h += '<div class="c err">조건에 맞는 주유소 없음</div>';
+    f.candidates.forEach((c, j) => {
+      h += `<div class="c">${j+1}. ${esc(c.name)} ${c.price}원 · 경로 ${c.route_km}km 지점 · ${c.dist_m}m</div>`;
+      marker(c, '#dc2626', `${esc(c.name)} ${c.price}원`);
+    });
+  });
+  d.meals.forEach(m => {
+    h += `<h3>🍚 ${m.day}일차 ${m.time} 식사 (경로 ${m.route_km}km)</h3>`;
+    if (!m.candidates.length) h += '<div class="c err">반경 안에 식당 없음</div>';
+    m.candidates.forEach((c, j) => { h += `<div class="c">${j+1}. ${link(c)} · ${c.dist_m}m</div>`; marker(c, '#16a34a', link(c)); });
+  });
+  d.lodging.forEach(l => {
+    h += `<h3>🛏 ${l.night}박 (경로 ${l.route_km}km)</h3>`;
+    if (!l.candidates.length) h += '<div class="c err">반경 안에 숙소 없음</div>';
+    l.candidates.forEach((c, j) => { h += `<div class="c">${j+1}. ${link(c)} · ${c.dist_m}m</div>`; marker(c, '#9333ea', link(c)); });
+  });
+  $('out').innerHTML = h;
+};
+const now = new Date(); now.setMinutes(now.getMinutes() - now.getTimezoneOffset());
+$('depart').value = now.toISOString().slice(0, 16);
+loadPresets('기본');
+fetch('/api/home').then(r => r.json()).then(d => { $('origin').value ||= d.address; });
+</script>
+</body>
+</html>

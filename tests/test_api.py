@@ -1,0 +1,94 @@
+"""API 연결 점검: 외부 호출을 가짜로 바꿔 /api/plan과 프리셋 저장을 확인."""
+import shutil
+
+import httpx
+import pytest
+from fastapi.testclient import TestClient
+
+from app import main, providers
+from tests.test_planner import fake_gas, fake_places, fake_route
+
+
+def test_plan_endpoint(monkeypatch, tmp_path):
+    shutil.copy(main.PRESETS / "기본.json", tmp_path / "기본.json")
+    monkeypatch.setattr(main, "PRESETS", tmp_path)
+    monkeypatch.setattr(providers, "geocode", lambda q: (128.6, 35.87, q))
+    monkeypatch.setattr(providers, "directions", lambda *a: fake_route())
+    monkeypatch.setattr(providers, "gas_stations", fake_gas)
+    monkeypatch.setattr(providers, "places", fake_places)
+    c = TestClient(main.app)
+
+    rules = c.get("/api/presets").json()["기본"]
+    rules["lodging"]["daily_drive_h"] = 2
+    assert c.put("/api/presets/장거리", json=rules).status_code == 200
+    assert c.put("/api/presets/..%2Fx", json=rules).status_code in (400, 404)
+
+    r = c.post("/api/plan", json={"origin": "집", "destination": "강릉역",
+                                  "depart": "2026-12-20T08:00", "start_fuel_pct": 40,
+                                  "preset": "장거리"})
+    assert r.status_code == 200
+    d = r.json()
+    assert d["summary"]["days"] == 2 and len(d["lodging"]) == 1 and len(d["fuel"]) == 1
+    assert c.get("/").status_code == 200
+
+
+def test_load_keys(tmp_path):
+    p = tmp_path / "key.env"
+    p.write_text("# 주석\nkakao_rest_api=abc=1\nkakao_javascript=\n\nopinet_api = xyz \n", encoding="utf-8")
+    k = providers.load_keys(p)
+    assert k == {"kakao_rest_api": "abc=1", "kakao_javascript": "", "opinet_api": "xyz"}
+    assert providers.load_keys(tmp_path / "없음.env") == {}
+
+
+def test_local_key_overrides_shared_unless_empty(tmp_path):
+    shared, local = tmp_path / "a.env", tmp_path / "b.env"
+    shared.write_text("kakao_rest_api=s1\nopinet_api=s2\n", encoding="utf-8")
+    local.write_text("kakao_rest_api=\nopinet_api=l2\n", encoding="utf-8")
+    assert providers.merged_keys(shared, local) == {"kakao_rest_api": "s1", "opinet_api": "l2"}
+
+
+@pytest.fixture
+def client(monkeypatch, tmp_path):
+    shutil.copy(main.PRESETS / "기본.json", tmp_path / "기본.json")
+    monkeypatch.setattr(main, "PRESETS", tmp_path)
+    return TestClient(main.app)
+
+
+BODY = {"origin": "집", "destination": "강릉역", "depart": "2026-12-20T08:00"}
+
+
+def test_external_error_is_readable_and_hides_key(client, monkeypatch):
+    def fail(_):
+        req = httpx.Request("GET", "http://www.opinet.co.kr/api?code=SECRET")
+        httpx.Response(403, text="disabled", request=req).raise_for_status()
+    monkeypatch.setattr(providers, "geocode", fail)
+    r = client.post("/api/plan", json=BODY)
+    assert r.status_code == 502
+    assert "disabled" in r.json()["detail"] and "SECRET" not in r.text
+
+
+@pytest.mark.parametrize("group,key,value", [
+    ("lodging", "daily_drive_h", 0), ("vehicle", "km_per_l", 0),
+    ("vehicle", "tank_l", 0), ("fuel", "threshold_pct", 100)])
+def test_endless_rules_rejected(client, group, key, value):
+    rules = client.get("/api/presets").json()["기본"]
+    rules[group][key] = value
+    client.put("/api/presets/_현재", json=rules)
+    assert client.post("/api/plan", json=BODY | {"preset": "_현재"}).status_code == 400
+
+
+@pytest.mark.parametrize("name", ["C:x", "a\\b", ".x", "a*"])
+def test_bad_preset_name(client, name):
+    assert client.put(f"/api/presets/{name}", json={}).status_code == 400
+    assert client.post("/api/plan", json=BODY | {"preset": name}).status_code == 400
+
+
+def test_geocode_falls_back_to_address(monkeypatch):
+    def get(url, **kw):
+        docs = ([{"x": "128.5", "y": "36.5", "address_name": "하회리 800"}]
+                if "address" in url and kw["params"]["query"] == "하회리 800" else [])
+        return httpx.Response(200, json={"documents": docs}, request=httpx.Request("GET", url))
+    monkeypatch.setattr(httpx, "get", get)
+    assert providers.geocode("하회리 800") == (128.5, 36.5, "하회리 800")
+    with pytest.raises(ValueError):
+        providers.geocode("없는곳")
