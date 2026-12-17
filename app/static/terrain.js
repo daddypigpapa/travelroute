@@ -8,7 +8,7 @@
 // 움직이거나 타일이 도착할 때만 그린다. 멈춰 있으면 프레임을 만들지 않는다.
 const R = 6378137, HALF = Math.PI * R;            // 웹 메르카토르 반지름, 세계 절반 폭(m)
 const N = 257, GRID = 65, LAYERS = 256, MIPS = 9; // 바탕 256→1 밉맵 9단계
-const ROOT_Z = 6, MAX_Z = 11, MAX_DRAW = 96, ERR_PX = 2, MAX_INFLIGHT = 6;
+const ROOT_Z = 6, MAX_Z = 11, MAX_DRAW = 96, ERR_PX = 2, MAX_INFLIGHT = 8;
 const UPLOAD_MS = 4, SLOW_MS = 16, SLOW_N = 30;   // 움직이는 30프레임의 그리기 시간(CPU+GPU) 중앙값이 16ms를 넘으면 한 단계 낮춘다
 const FOV = 40 * Math.PI / 180, MAX_PITCH = 75 * Math.PI / 180;
 const BOUNDS = [124.5, 33.0, 131.0, 38.7];        // 서, 남, 동, 북 (map3d.js와 같다)
@@ -342,31 +342,40 @@ function screenErr(t, b, eye) {   // 지상 오차(화소 크기) → 화면 화
   return (t.size / 256) * S.canvas.height / (2 * d * Math.tan(FOV / 2));
 }
 
-// 그릴 타일 고르기. 자식이 모두 GPU에 있을 때만 내려가므로 구멍이 없다(없으면 부모를 그린다)
+// 그릴 타일 고르기. 받기와 그리기를 나눈다:
+// - 받기: 아직 없는 타일이라도 (부모 고도 범위로 어림한 상자로) 끝까지 내려가, 필요한 세밀도의 타일(잎)을 한꺼번에 요청한다.
+//   부모가 와야 자식을 요청하던 방식은 z6→z11 다섯 번 왕복이라 첫 장면이 늦었다.
+// - 그리기: 한 영역의 잎이 모두 GPU에 있으면 잎을, 아니면 가장 가까운 GPU에 있는 조상을 그린다. 구멍이 없다.
+// 뿌리(z6)는 대신 그릴 바탕으로 늘 받아 두되, 잎보다 뒤에 받는다.
 function select(planes, eye) {
-  let thr = ERR_PX, out, want, culled;
+  let thr = ERR_PX, out, want, culled, leaves, need;
   for (;;) {
-    out = []; want = new Map(); culled = 0;
+    out = []; want = new Map(); culled = 0; leaves = 0; need = 0;
+    // 돌려주는 값: 이 영역을 덮는 GPU 타일 목록, 덮을 수 없으면 null
     const visit = (t, mask) => {
       const b = box(t), m = cull(planes, b, mask);
-      if (m < 0) { culled++; return; }
+      if (m < 0) { culled++; return []; }
       t.used = S.frame;
-      if (t.state !== 2) { want.set(t, -t.z); return; }
-      const e = screenErr(t, b, eye);
-      if (t.z < MAX_Z && e > thr) {
-        const vis = kids(t).map(k => [k, cull(planes, box(k), m)]).filter(([, km]) => km >= 0);
-        culled += 4 - vis.length;
-        if (vis.every(([k]) => k.state === 2)) { for (const [k, km] of vis) visit(k, km); return; }
-        for (const [k] of vis) { k.used = S.frame; if (k.state !== 2) want.set(k, e - k.z * 0.001); }
+      if (t.z >= MAX_Z || screenErr(t, b, eye) <= thr) {   // 잎
+        leaves++;
+        if (t.state === 2) return [t];
+        need++; want.set(t, 100 - t.z);
+        return null;
       }
-      out.push(t);
+      const parts = kids(t).map(k => visit(k, m));
+      if (parts.every(p => p)) return parts.flat();
+      return t.state === 2 ? [t] : null;   // 자식 영역 중 하나라도 비면 이 타일로 대신
     };
-    for (const r of S.roots) visit(r, 63);
-    if (out.length <= MAX_DRAW) break;
+    for (const r of S.roots) {
+      const p = visit(r, 63);
+      if (r.state !== 2 && r.used === S.frame) want.set(r, 0);
+      if (p) out.push(...p);
+    }
+    if (leaves <= MAX_DRAW) break;
     thr *= 1.5;   // 상한을 넘으면 허용 오차를 올려 다시 고른다
   }
-  S.last = {drawn: out.length, culled, thr, want: want.size};
-  return {out, want};
+  S.last = {drawn: out.length, culled, thr, want: want.size, need};
+  return {out, want, need};
 }
 
 function schedule(want) {
@@ -407,9 +416,9 @@ async function load(t) {
       fetch(`/tiles/${t.z}/${t.x}/${t.y}.png`, {signal: ctrl.signal}).then(r => r.blob()),
     ]);
     const elev = er?.ok ? await er.arrayBuffer() : null;
-    const mips = await Promise.all(Array.from({length: MIPS}, (_, k) => k
-      ? createImageBitmap(blob, {resizeWidth: 256 >> k, resizeHeight: 256 >> k, resizeQuality: 'medium'})
-      : createImageBitmap(blob)));   // 축소본은 브라우저가 메인 스레드 밖에서 만든다
+    const full = await createImageBitmap(blob);   // PNG 해독은 한 번만. 축소본은 해독한 그림에서 만든다(메인 스레드 밖)
+    const mips = [full, ...await Promise.all(Array.from({length: MIPS - 1}, (_, k) =>
+      createImageBitmap(full, {resizeWidth: 256 >> (k + 1), resizeHeight: 256 >> (k + 1), resizeQuality: 'medium'})))];
     if (S !== me || t.ctrl !== ctrl) { mips.forEach(b => b.close()); return; }
     S.inflight--; t.ctrl = null;   // state는 1 그대로: 올리기 줄에서 기다린다
     S.uploads.push({t, elev, mips, range: er?.ok ? [+er.headers.get('X-Elev-Min') / 10, +er.headers.get('X-Elev-Max') / 10] : [0, 0]});
@@ -475,7 +484,7 @@ function draw(now) {
   const {gl, g, cam} = S;
   const {mvp, eye} = camera();
   const t2 = performance.now();
-  const {out, want} = select(frustum(mvp), eye);
+  const {out, want, need} = select(frustum(mvp), eye);
   schedule(want);
   const t3 = performance.now();
   const inst = new Float32Array(out.length * 4);
@@ -503,7 +512,7 @@ function draw(now) {
   if (S.uploads.length || S.anim || S.inertia) render();   // 남은 올리기·움직임은 다음 프레임에
   emit('render');
   S.zs = out.reduce((a, t) => (a[t.z] = (a[t.z] || 0) + 1, a), {});
-  if (!S.firstDone && out.length && !want.size && !S.inflight) {   // 고른 타일이 모두 도착한 첫 장면
+  if (!S.firstDone && out.length && !need) {   // 필요한 세밀도의 타일(잎)이 모두 GPU에 올라간 첫 장면
     S.firstDone = true; performance.mark('m3d:first-frame'); S.resolveFirst?.();
   }
   if (!S.raf && !want.size && !S.inflight && !S.uploads.length) emit('idle');
