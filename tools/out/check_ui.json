@@ -1,0 +1,102 @@
+{
+  "items": [
+    {
+      "id": "G5a",
+      "name": "첫 화면 MapLibre 요청 0건",
+      "result": "통과",
+      "evidence": "0건"
+    },
+    {
+      "id": "G5b",
+      "name": "첫 화면 외부 요청 0건",
+      "result": "통과",
+      "evidence": "0건 []"
+    },
+    {
+      "id": "G5c",
+      "name": "첫 화면 map3d/profile/debug.js 요청 0건",
+      "result": "통과",
+      "evidence": "0건 []"
+    },
+    {
+      "id": "G5d",
+      "name": "index.html 증가량 <= 6000B(LF)",
+      "result": "통과",
+      "evidence": "기준 10912B, 현재 13987B, 증가 3075B"
+    },
+    {
+      "id": "G9a",
+      "name": "2D 후보 수 = planMarkers 수",
+      "result": "통과",
+      "evidence": "planMarkers 6, markers2d 6"
+    },
+    {
+      "id": "G9b",
+      "name": "3D m3d-route 레이어 존재",
+      "result": "통과",
+      "evidence": ""
+    },
+    {
+      "id": "G9c",
+      "name": "3D 경로 피처가 화면에 렌더됨",
+      "result": "통과",
+      "evidence": "렌더 피처 2"
+    },
+    {
+      "id": "G9d",
+      "name": "3D 후보 고유 수 = planMarkers 수",
+      "result": "통과",
+      "evidence": "3D 6, planMarkers 6"
+    },
+    {
+      "id": "G9e",
+      "name": "같은 후보의 2D·3D 팝업 내용 동일",
+      "result": "통과",
+      "evidence": "2D==3D True, 2D==planMarkers[0].html True, 클릭 위치 요소 CANVAS, 2D '가짜주유소A 1650원', 3D '가짜주유소A 1650원'"
+    },
+    {
+      "id": "G10a",
+      "name": "m3d-hillshade 존재·보임",
+      "result": "통과",
+      "evidence": ""
+    },
+    {
+      "id": "G10b",
+      "name": "고도 과장 기본 1.5",
+      "result": "통과",
+      "evidence": "terrain 1.5, #exag 1.5"
+    },
+    {
+      "id": "G10c",
+      "name": "#exag 1.0·2.0·1.5 전환이 terrain에 반영",
+      "result": "통과",
+      "evidence": "{'1.0': 1, '2.0': 2, '1.5': 1.5}"
+    },
+    {
+      "id": "G10d",
+      "name": "#profile 높이 120px(CSS height)·캔버스 존재",
+      "result": "통과",
+      "evidence": "CSS height 120px, 테두리 포함 121px, 캔버스 True"
+    },
+    {
+      "id": "G10e",
+      "name": "그래프 hover -> 3D m3d-cursor 점",
+      "result": "통과",
+      "evidence": "렌더 1, 소스 2"
+    },
+    {
+      "id": "G10f",
+      "name": "그래프 hover -> 2D cursor2d가 지도에 붙음",
+      "result": "통과",
+      "evidence": "True"
+    },
+    {
+      "id": "G10g",
+      "name": "마우스가 나가면 3D·2D 표시가 사라짐",
+      "result": "통과",
+      "evidence": "3D 렌더/소스 [0, 0], 2D 붙음 False"
+    }
+  ],
+  "page_errors": [],
+  "external_requests": []
+}
