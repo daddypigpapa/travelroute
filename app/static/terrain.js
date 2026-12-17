@@ -8,7 +8,9 @@
 // 움직이거나 타일이 도착할 때만 그린다. 멈춰 있으면 프레임을 만들지 않는다.
 const R = 6378137, HALF = Math.PI * R;            // 웹 메르카토르 반지름, 세계 절반 폭(m)
 const N = 257, GRID = 65, LAYERS = 256, MIPS = 9; // 바탕 256→1 밉맵 9단계
-const ROOT_Z = 6, MAX_Z = 11, MAX_DRAW = 96, ERR_PX = 2, MAX_INFLIGHT = 8;
+const ROOT_Z = 6, MAX_Z = 11, MAX_DRAW = 96, MAX_INFLIGHT = 8;
+// 바탕 화소 하나가 화면에서 차지해도 되는 크기(CSS 화소). MapLibre는 확대 단계를 반올림해 √2까지 허용한다. 같은 기준
+const ERR_CSS = Math.SQRT2;
 const UPLOAD_MS = 4, SLOW_MS = 16, SLOW_N = 30;   // 움직이는 30프레임의 그리기 시간(CPU+GPU) 중앙값이 16ms를 넘으면 한 단계 낮춘다
 const FOV = 40 * Math.PI / 180, MAX_PITCH = 75 * Math.PI / 180;
 const BOUNDS = [124.5, 33.0, 131.0, 38.7];        // 서, 남, 동, 북 (map3d.js와 같다)
@@ -383,7 +385,7 @@ function screenErr(t, b, eye) {   // 지상 오차(화소 크기) → 화면 화
 // - 그리기: 한 영역의 잎이 모두 GPU에 있으면 잎을, 아니면 가장 가까운 GPU에 있는 조상을 그린다. 구멍이 없다.
 // 뿌리(z6)는 대신 그릴 바탕으로 늘 받아 두되, 잎보다 뒤에 받는다.
 function select(planes, eye) {
-  let thr = ERR_PX, out, want, culled, leaves, need;
+  let thr = ERR_CSS * S.canvas.height / (S.canvas.clientHeight || 1), out, want, culled, leaves, need;   // 기기 화소로
   for (;;) {
     out = []; want = new Map(); culled = 0; leaves = 0; need = 0;
     // 돌려주는 값: 이 영역을 덮는 GPU 타일 목록, 덮을 수 없으면 null
