@@ -36,7 +36,21 @@ _KEYS = merged_keys(Path.home() / "claude" / "key.env",
 KAKAO_KEY = _KEYS.get("kakao_rest_api", "")
 OPINET_KEY = _KEYS.get("opinet_api", "")
 HOME_ADDRESS = _KEYS.get("home_address", "")  # 공개 저장소에 올라가지 않게 key.env에 둔다
-_kakao_headers = lambda: {"Authorization": f"KakaoAK {KAKAO_KEY}"}
+
+
+class MissingKey(Exception):
+    """key.env에 필요한 키가 없다. 빈 키로 요청하면 httpx가 'KakaoAK '(끝 공백) 머리글을 거부해
+    원인을 알 수 없는 LocalProtocolError가 났다."""
+
+
+def _need(name, value):
+    if not value:
+        raise MissingKey(f"{name} 키가 없습니다. ~/claude/key.env 또는 프로젝트 key.env에 {name}=값 을 넣고 서버를 다시 켜 주세요.")
+    return value
+
+
+def _kakao_headers():
+    return {"Authorization": f"KakaoAK {_need('kakao_rest_api', KAKAO_KEY)}"}
 
 
 def geocode(query):
@@ -84,7 +98,7 @@ def gas_stations(pt, radius_m, fuel_code):
     """오피넷 반경 내 주유소(최대 5km). fuel_code: B027 휘발유, D047 경유, K015 LPG."""
     x, y = to_katec(*pt)
     r = httpx.get("http://www.opinet.co.kr/api/aroundAll.do",
-                  params={"code": OPINET_KEY, "x": x, "y": y, "radius": min(radius_m, 5000),
+                  params={"code": _need("opinet_api", OPINET_KEY), "x": x, "y": y, "radius": min(radius_m, 5000),
                           "sort": 1, "prodcd": fuel_code, "out": "json"}, timeout=10, verify=_VERIFY)
     r.raise_for_status()
     out = []

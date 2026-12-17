@@ -51,6 +51,11 @@ def fetch_tile(z, x, y):
     return net.limited_get(f"https://tile.openstreetmap.org/{z}/{x}/{y}.png").content
 
 
+@app.exception_handler(providers.MissingKey)
+def missing_key(_, e):
+    return JSONResponse({"detail": str(e)}, 503)
+
+
 @app.exception_handler(httpx.HTTPError)
 def external_api_error(_, e):
     # str(e)에는 오피넷 키가 든 URL이 들어가므로 호스트와 응답 본문만 보낸다.

@@ -85,6 +85,7 @@ def test_bad_preset_name(client, name):
 
 
 def test_geocode_falls_back_to_address(monkeypatch):
+    monkeypatch.setattr(providers, "KAKAO_KEY", "test-key")   # 가짜 응답이라 값은 쓰이지 않는다
     def get(url, **kw):
         docs = ([{"x": "128.5", "y": "36.5", "address_name": "하회리 800"}]
                 if "address" in url and kw["params"]["query"] == "하회리 800" else [])
@@ -195,3 +196,13 @@ def test_own_js_revalidated_vendor_cached(client):
     for name in ("terrain.js", "map3d.js", "profile.js", "debug.js"):
         assert client.get(f"/static/{name}").headers["cache-control"] == "no-cache", name
     assert client.get("/static/vendor/leaflet.js").headers["cache-control"] == "public, max-age=86400"
+
+
+def test_missing_kakao_key_clear_message(client, monkeypatch):
+    # 키가 없으면 외부에 요청하지 않고 어떤 키를 어디에 넣을지 알려 준다(전에는 LocalProtocolError)
+    from app import providers
+    monkeypatch.setattr(providers, "KAKAO_KEY", "")
+    sent = []
+    monkeypatch.setattr(providers.httpx, "get", lambda *a, **k: sent.append(a) or 1 / 0)
+    r = client.post("/api/plan", json={"origin": "서울역", "destination": "강릉역", "depart": "2026-12-18T09:00"})
+    assert r.status_code == 503 and "kakao_rest_api" in r.json()["detail"] and not sent
