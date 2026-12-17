@@ -24,7 +24,7 @@ function nice(v) { // 눈금 간격(1·2·5 × 10^n)
 export function render(profile) {
   if (!cv) return;
   prof = profile;
-  hoverI = null;
+  if (hoverI != null) { hoverI = null; hoverCb(null); } // 다시 그리면 호버가 사라지므로 지도 연동 표시도 지운다
   const dpr = window.devicePixelRatio || 1, W = wrap.clientWidth, H = wrap.clientHeight;
   if (!W || !H) return;
   for (const c of [cv, base]) { c.width = Math.round(W * dpr); c.height = Math.round(H * dpr); }
