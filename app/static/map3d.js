@@ -5,6 +5,7 @@ const empty = () => ({type: 'FeatureCollection', features: []});
 
 let ml = null;            // import()한 maplibre 모듈
 let map = null, markers = [], popup = null, exag = 1.5;
+let curPlan = null, curCursor = null, ready = false, settle = null;   // ready: style.load 이후
 
 const markerData = ms => ({type: 'FeatureCollection', features: ms.map((m, i) => ({
   type: 'Feature', properties: {i, color: m.color}, geometry: {type: 'Point', coordinates: [m.lng, m.lat]}}))});
@@ -19,7 +20,7 @@ function style(plan, ms) {
       'm3d-base': {type: 'raster', tiles: [location.origin + '/tiles/{z}/{x}/{y}.png'], tileSize: 256, maxzoom: 19,
         bounds: BOUNDS, attribution: '© OpenStreetMap'},
       'm3d-dem': {type: 'raster-dem', tiles: [location.origin + '/dem/{z}/{x}/{y}.png'], tileSize: 256, maxzoom: 11,
-        encoding: 'terrarium', bounds: BOUNDS},
+        encoding: 'terrarium', bounds: BOUNDS, minzoom: 5},   // 수집 범위 z5~z11 밖 요청 방지
       'm3d-route': {type: 'geojson', data: routeData(plan)},
       'm3d-markers': {type: 'geojson', data: markerData(ms)},
       'm3d-cursor': {type: 'geojson', data: empty()},
@@ -48,15 +49,32 @@ export async function enter({container, center, zoom, plan = null, markers: ms =
     document.head.appendChild(l);   // 기다리지 않는다
   }
   ml ??= await import(BASE + 'maplibre-gl.mjs');
-  exag = exaggeration; markers = ms;
-  const m = map = new ml.Map({
+  if (map) exit();   // import 중에 다른 enter가 먼저 지도를 만들었다
+  exag = exaggeration; markers = ms; curPlan = plan; curCursor = null; ready = false;
+  const opts = {
     container, style: style(plan, ms),
     center: [center[1], center[0]], zoom: zoom - 1, pitch: 55,
     maxPitch: 60, maxBounds: [[108, 24], [149, 48]],
     renderWorldCopies: false, fadeDuration: 0, cancelPendingTileRequestsWhileZooming: true,
     // 다중 샘플링: canvasContextAttributes.antialias 기본 false (d.ts 12983) → 따로 끄지 않음
+  };
+  if (plan && plan.path && plan.path.length > 1) {   // 생성자 bounds: 새 시점만 그리고 타일을 한 번만 받는다
+    const b = plan.path.reduce((a, [x, y]) => [Math.min(a[0], x), Math.min(a[1], y), Math.max(a[2], x), Math.max(a[3], y)],
+      [180, 90, -180, -90]);
+    opts.bounds = [[b[0], b[1]], [b[2], b[3]]];
+    opts.fitBoundsOptions = {padding: 40, pitch: 55};
+  }
+  const m = map = new ml.Map(opts);
+  // 스타일 소스가 생긴 뒤에야 LOD가 적용된다(생성 직후엔 소스 0개)
+  m.once('style.load', () => {
+    if (map !== m) return;
+    m.setSourceTileLodParams(3, 2);
+    ready = true;
+    m.getSource('m3d-route').setData(routeData(curPlan));
+    m.getSource('m3d-markers').setData(markerData(markers));
+    if (curCursor) showCursor(curCursor);
+    if (exag !== exaggeration) m.setTerrain({source: 'm3d-dem', exaggeration: exag});
   });
-  m.setSourceTileLodParams(3, 2);
   m.on('click', 'm3d-markers', e => {
     const i = e.features[0].properties.i;
     popup?.remove();
@@ -64,13 +82,9 @@ export async function enter({container, center, zoom, plan = null, markers: ms =
   });
   m.on('mouseenter', 'm3d-markers', () => { m.getCanvas().style.cursor = 'pointer'; });
   m.on('mouseleave', 'm3d-markers', () => { m.getCanvas().style.cursor = ''; });
-  await m.once('load');
+  await new Promise(r => { settle = r; m.once('load', r); });   // exit이 먼저 오면 settle로 끝낸다
   if (map !== m) return;   // 로드 중에 exit됨
-  if (plan && plan.path && plan.path.length > 1) {
-    const b = plan.path.reduce((a, [x, y]) => [Math.min(a[0], x), Math.min(a[1], y), Math.max(a[2], x), Math.max(a[3], y)],
-      [180, 90, -180, -90]);
-    m.fitBounds([[b[0], b[1]], [b[2], b[3]]], {padding: 40, duration: 0});
-  }
+  settle = null;
   performance.mark('m3d:first-frame');
 }
 
@@ -78,25 +92,28 @@ export function exit() {
   if (!map) return null;
   const c = map.getCenter(), r = {center: [c.lat, c.lng], zoom: map.getZoom() + 1};
   popup?.remove(); popup = null;
+  const f = settle; settle = null;
   map.remove();   // 컨텍스트·워커·이벤트 해제 (d.ts 15859 주석)
-  map = null; markers = [];
+  map = null; markers = []; ready = false;
+  f?.();
   return r;
 }
 
 export function setPlan(plan, ms) {
-  if (!map) return;
-  markers = ms;
+  curPlan = plan; markers = ms;
+  if (!ready) return;   // 로드 전이면 style.load에서 curPlan·markers로 채운다
   map.getSource('m3d-route').setData(routeData(plan));
   map.getSource('m3d-markers').setData(markerData(ms));
 }
 
 export function setExaggeration(n) {
   exag = n;
-  map?.setTerrain({source: 'm3d-dem', exaggeration: n});
+  if (ready) map.setTerrain({source: 'm3d-dem', exaggeration: n});   // 로드 전이면 style.load에서 적용
 }
 
 export function showCursor(lngLat) {
-  map?.getSource('m3d-cursor').setData(lngLat
+  curCursor = lngLat;
+  map?.getSource('m3d-cursor')?.setData(lngLat
     ? {type: 'Feature', properties: {}, geometry: {type: 'Point', coordinates: lngLat}} : empty());
 }
 
