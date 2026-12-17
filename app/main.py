@@ -1,7 +1,9 @@
 """실행: uvicorn app.main:app --host 127.0.0.1 --port 8000"""
 import json
 import os
+import threading
 import time
+from contextlib import asynccontextmanager
 from datetime import datetime
 from pathlib import Path
 
@@ -18,14 +20,25 @@ ROOT = Path(__file__).resolve().parent.parent
 PRESETS = ROOT / "presets"
 TILE_DIR = ROOT / "tile_cache"   # 받은 지도 타일을 디스크에 보관(다시 열 때 인터넷 없이 바로 뜸)
 TILE_MAX_AGE = 30 * 86400        # 30일 지나면 새로 받는다(받기 실패하면 옛 타일을 그대로 씀)
-app = FastAPI(title="여행 루트 대시보드")
+@asynccontextmanager
+async def _lifespan(app):
+    # B안 3D가 첫 장면에 쓰는 고도 범위표를 미리 만들어 둔다(처음 한 번 약 8초, 뒤로는 새 타일만)
+    threading.Thread(target=dem.ranges, daemon=True).start()
+    yield
+
+
+app = FastAPI(title="여행 루트 대시보드", lifespan=_lifespan)
 
 
 class CachedStatic(StaticFiles):
-    """Leaflet·국경선 파일은 바뀔 일이 거의 없으니 브라우저가 하루 동안 다시 묻지 않게 한다."""
-    def file_response(self, *a, **kw):
-        r = super().file_response(*a, **kw)
-        r.headers["Cache-Control"] = "public, max-age=86400"
+    """Leaflet·국경선 파일은 바뀔 일이 거의 없으니 브라우저가 하루 동안 다시 묻지 않게 한다.
+    우리가 고치는 static 바로 아래 .js(3D 엔진·그래프·디버그)는 매번 바뀌었는지 묻는다(no-cache, 안 바뀌면 304).
+    3D 엔진은 버튼을 누를 때 import()로 받아서, 하루 캐시면 강력 새로고침으로도 새 파일이 오지 않았다."""
+    def file_response(self, full_path, *a, **kw):
+        r = super().file_response(full_path, *a, **kw)
+        p = Path(full_path)
+        own = p.suffix == ".js" and p.parent == ROOT / "app" / "static"
+        r.headers["Cache-Control"] = "no-cache" if own else "public, max-age=86400"
         return r
 
 
@@ -36,6 +49,11 @@ app.include_router(dem.router)
 def fetch_tile(z, x, y):
     # OSM 타일 정책: net이 앱 이름 User-Agent를 붙이고, 받은 타일은 캐시해 다시 받지 않는다.
     return net.limited_get(f"https://tile.openstreetmap.org/{z}/{x}/{y}.png").content
+
+
+@app.exception_handler(providers.MissingKey)
+def missing_key(_, e):
+    return JSONResponse({"detail": str(e)}, 503)
 
 
 @app.exception_handler(httpx.HTTPError)

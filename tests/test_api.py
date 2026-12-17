@@ -48,6 +48,17 @@ def test_local_key_overrides_shared_unless_empty(tmp_path):
     assert providers.merged_keys(shared, local) == {"kakao_rest_api": "s1", "opinet_api": "l2"}
 
 
+def test_parent_folder_keys_between_shared_and_local(tmp_path):
+    # 공유 < 위 폴더 < 프로젝트. 이 앱이 쓰지 않는 키는 남기지 않는다
+    shared, parent, local = tmp_path / "a.env", tmp_path / "p.env", tmp_path / "b.env"
+    shared.write_text("kakao_rest_api=s1\nopinet_api=s2\n", encoding="utf-8")
+    parent.write_text("kakao_rest_api=p1\nhome_address=p3\nOTHER_SECRET=x\n", encoding="utf-8")
+    local.write_text("home_address=\n", encoding="utf-8")
+    k = providers.merged_keys(shared, tmp_path / "없음.env", parent, local,
+                              only={"kakao_rest_api", "opinet_api", "home_address"})
+    assert k == {"kakao_rest_api": "p1", "opinet_api": "s2", "home_address": "p3"}
+
+
 @pytest.fixture
 def client(monkeypatch, tmp_path):
     shutil.copy(main.PRESETS / "기본.json", tmp_path / "기본.json")
@@ -85,6 +96,7 @@ def test_bad_preset_name(client, name):
 
 
 def test_geocode_falls_back_to_address(monkeypatch):
+    monkeypatch.setattr(providers, "KAKAO_KEY", "test-key")   # 가짜 응답이라 값은 쓰이지 않는다
     def get(url, **kw):
         docs = ([{"x": "128.5", "y": "36.5", "address_name": "하회리 800"}]
                 if "address" in url and kw["params"]["query"] == "하회리 800" else [])
@@ -188,3 +200,20 @@ def test_tiles_go_through_limited_get(client, monkeypatch, tmp_path):
 def test_maplibre_module_served_as_js(client):
     r = client.get("/static/vendor/maplibre/maplibre-gl.mjs")
     assert r.status_code == 200 and "javascript" in r.headers["content-type"]
+
+
+def test_own_js_revalidated_vendor_cached(client):
+    # 우리 코드(import()로 받는 3D 엔진 등)는 매번 확인, 라이브러리는 하루 캐시
+    for name in ("terrain.js", "map3d.js", "profile.js", "debug.js"):
+        assert client.get(f"/static/{name}").headers["cache-control"] == "no-cache", name
+    assert client.get("/static/vendor/leaflet.js").headers["cache-control"] == "public, max-age=86400"
+
+
+def test_missing_kakao_key_clear_message(client, monkeypatch):
+    # 키가 없으면 외부에 요청하지 않고 어떤 키를 어디에 넣을지 알려 준다(전에는 LocalProtocolError)
+    from app import providers
+    monkeypatch.setattr(providers, "KAKAO_KEY", "")
+    sent = []
+    monkeypatch.setattr(providers.httpx, "get", lambda *a, **k: sent.append(a) or 1 / 0)
+    r = client.post("/api/plan", json={"origin": "서울역", "destination": "강릉역", "depart": "2026-12-18T09:00"})
+    assert r.status_code == 503 and "kakao_rest_api" in r.json()["detail"] and not sent
