@@ -22,10 +22,14 @@ app = FastAPI(title="여행 루트 대시보드")
 
 
 class CachedStatic(StaticFiles):
-    """Leaflet·국경선 파일은 바뀔 일이 거의 없으니 브라우저가 하루 동안 다시 묻지 않게 한다."""
-    def file_response(self, *a, **kw):
-        r = super().file_response(*a, **kw)
-        r.headers["Cache-Control"] = "public, max-age=86400"
+    """Leaflet·국경선 파일은 바뀔 일이 거의 없으니 브라우저가 하루 동안 다시 묻지 않게 한다.
+    우리가 고치는 static 바로 아래 .js(3D 엔진·그래프·디버그)는 매번 바뀌었는지 묻는다(no-cache, 안 바뀌면 304).
+    3D 엔진은 버튼을 누를 때 import()로 받아서, 하루 캐시면 강력 새로고침으로도 새 파일이 오지 않았다."""
+    def file_response(self, full_path, *a, **kw):
+        r = super().file_response(full_path, *a, **kw)
+        p = Path(full_path)
+        own = p.suffix == ".js" and p.parent == ROOT / "app" / "static"
+        r.headers["Cache-Control"] = "no-cache" if own else "public, max-age=86400"
         return r
 
 

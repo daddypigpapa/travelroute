@@ -188,3 +188,10 @@ def test_tiles_go_through_limited_get(client, monkeypatch, tmp_path):
 def test_maplibre_module_served_as_js(client):
     r = client.get("/static/vendor/maplibre/maplibre-gl.mjs")
     assert r.status_code == 200 and "javascript" in r.headers["content-type"]
+
+
+def test_own_js_revalidated_vendor_cached(client):
+    # 우리 코드(import()로 받는 3D 엔진 등)는 매번 확인, 라이브러리는 하루 캐시
+    for name in ("terrain.js", "map3d.js", "profile.js", "debug.js"):
+        assert client.get(f"/static/{name}").headers["cache-control"] == "no-cache", name
+    assert client.get("/static/vendor/leaflet.js").headers["cache-control"] == "public, max-age=86400"
