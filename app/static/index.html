@@ -161,11 +161,12 @@ function showProfile(d) {
   });
   return graph.then(go);
 }
-// 3D: 버튼을 누를 때만 MapLibre를 받는다
+// 3D: 버튼을 누를 때만 엔진을 받는다. ?engine=b 이면 B안 자체 엔진(terrain.js), 아니면 MapLibre(map3d.js)
+const ENGINE_3D = new URLSearchParams(location.search).get('engine') === 'b' ? '/static/terrain.js' : '/static/map3d.js';
 const app3d = window.app3d = {m3d: null, on: false,
   async enter(o = {}) {
     performance.mark('m3d:click');
-    app3d.m3d ??= await import('/static/map3d.js');
+    app3d.m3d ??= await import(ENGINE_3D);
     app3d.on = true; $('map3d').style.display = 'block'; $('to3d').textContent = '2D';
     const c = map.getCenter(), plan = o.center ? null : lastPlan;
     await app3d.m3d.enter({container: $('map3d'), center: o.center || [c.lat, c.lng], zoom: o.zoom ?? map.getZoom(),

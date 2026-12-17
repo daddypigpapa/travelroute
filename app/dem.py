@@ -65,10 +65,70 @@ def get_png(z, x, y):
 
 @router.get("/dem/{z}/{x}/{y}.png")
 def dem_tile(z: int, x: int, y: int):
-    if z > MAX_Z or z < 0 or (z, x, y) not in set(korea_tiles(z, z)):  # ponytail: 요청마다 집합 생성(최대 1,558개), 느리면 캐시
+    if z > MAX_Z or z < 0 or (z, x, y) not in _tileset(z):
         raise HTTPException(404, "타일 범위 밖")
     return Response(get_png(z, x, y), media_type="image/png",
                     headers={"Cache-Control": "public, max-age=31536000, immutable"})
+
+
+@lru_cache(maxsize=None)
+def _tileset(z):
+    return frozenset(korea_tiles(z, z))
+
+
+# --- B안: 16비트 원시 고도 타일 ---------------------------------------------
+# 257×257 uint16 리틀엔디언, 0.1m 단위, 바다(음수)는 0. 오른쪽 열·아래 행은 동·남·남동 이웃의
+# 첫 열·행이라 타일 경계에서 높이가 이어진다. 이웃이 한국 범위 밖이면 가장자리를 복제한다.
+# 브라우저는 RG8 텍스처(R=하위, G=상위 바이트)로 그대로 올린다.
+N16 = 257
+
+
+def _meters(z, x, y):
+    a = np.asarray(Image.open(io.BytesIO(get_png(z, x, y))).convert("RGB"), dtype=np.float64)
+    return a[..., 0] * 256 + a[..., 1] + a[..., 2] / 256 - 32768
+
+
+def build16(z, x, y):
+    """(본문 bytes, 최저, 최고). 최저·최고는 0.1m 단위 정수."""
+    have = _tileset(z)
+    m = np.empty((N16, N16))
+    m[:256, :256] = _meters(z, x, y)
+    m[:256, 256] = _meters(z, x + 1, y)[:, 0] if (z, x + 1, y) in have else m[:256, 255]
+    m[256, :256] = _meters(z, x, y + 1)[0, :] if (z, x, y + 1) in have else m[255, :256]
+    m[256, 256] = _meters(z, x + 1, y + 1)[0, 0] if (z, x + 1, y + 1) in have else m[255, 255]
+    v = np.clip(np.rint(m * 10), 0, 65535).astype("<u2")
+    return v.tobytes(), int(v.min()), int(v.max())
+
+
+def get16(z, x, y):
+    c = _connect()
+    try:
+        c.execute("CREATE TABLE IF NOT EXISTS raw16 (z INTEGER, x INTEGER, y INTEGER, data BLOB NOT NULL, "
+                  "lo INTEGER NOT NULL, hi INTEGER NOT NULL, PRIMARY KEY (z, x, y)) WITHOUT ROWID")
+        row = c.execute("SELECT data, lo, hi FROM raw16 WHERE z=? AND x=? AND y=?", (z, x, y)).fetchone()
+        if row:
+            return bytes(row[0]), row[1], row[2]
+    finally:
+        c.close()
+    data, lo, hi = build16(z, x, y)   # 원본 PNG 받기는 연결을 닫은 뒤에(get_png가 따로 연다)
+    c = _connect()
+    try:
+        c.execute("INSERT OR IGNORE INTO raw16 VALUES (?,?,?,?,?,?)", (z, x, y, data, lo, hi))
+        c.commit()
+    finally:
+        c.close()
+    return data, lo, hi
+
+
+@router.get("/dem16/{z}/{x}/{y}")
+def dem16_tile(z: int, x: int, y: int):
+    if not 5 <= z <= MAX_Z or (z, x, y) not in _tileset(z):
+        raise HTTPException(404, "타일 범위 밖")
+    data, lo, hi = get16(z, x, y)
+    return Response(data, media_type="application/octet-stream",
+                    headers={"Cache-Control": "public, max-age=31536000, immutable",
+                             "X-Elev-Min": str(lo), "X-Elev-Max": str(hi),
+                             "Access-Control-Expose-Headers": "X-Elev-Min, X-Elev-Max"})
 
 
 @lru_cache(maxsize=64)
