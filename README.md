@@ -68,7 +68,7 @@ python -m venv .venv
 
 ## 키 준비
 
-- 공유 파일 `~/claude/key.env`에 값 입력 (이 폴더의 `key.env`에 값을 넣으면 그 값이 우선): `kakao_rest_api`(사용), `kakao_javascript`·`kakao_native`(현재 미사용, 보관), `opinet_api`(사용)
+- 공유 파일 `~/claude/key.env`, 이 프로젝트 위 폴더의 `key.env`(예: `~/workspace/key.env`), 이 폴더의 `key.env` 중 한 곳에 값 입력 (뒤에 적은 파일의 값이 우선, 앱은 아래 키 이름만 읽음): `kakao_rest_api`(사용), `kakao_javascript`·`kakao_native`(현재 미사용, 보관), `opinet_api`(사용)
 - 카카오 디벨로퍼스에서 앱 생성 → [카카오맵] 사용 설정, REST API 키 사용
 - 같은 키로 카카오모빌리티 자동차 길찾기 호출 (무료 쿼터 내)
 

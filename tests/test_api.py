@@ -48,6 +48,17 @@ def test_local_key_overrides_shared_unless_empty(tmp_path):
     assert providers.merged_keys(shared, local) == {"kakao_rest_api": "s1", "opinet_api": "l2"}
 
 
+def test_parent_folder_keys_between_shared_and_local(tmp_path):
+    # 공유 < 위 폴더 < 프로젝트. 이 앱이 쓰지 않는 키는 남기지 않는다
+    shared, parent, local = tmp_path / "a.env", tmp_path / "p.env", tmp_path / "b.env"
+    shared.write_text("kakao_rest_api=s1\nopinet_api=s2\n", encoding="utf-8")
+    parent.write_text("kakao_rest_api=p1\nhome_address=p3\nOTHER_SECRET=x\n", encoding="utf-8")
+    local.write_text("home_address=\n", encoding="utf-8")
+    k = providers.merged_keys(shared, tmp_path / "없음.env", parent, local,
+                              only={"kakao_rest_api", "opinet_api", "home_address"})
+    assert k == {"kakao_rest_api": "p1", "opinet_api": "s2", "home_address": "p3"}
+
+
 @pytest.fixture
 def client(monkeypatch, tmp_path):
     shutil.copy(main.PRESETS / "기본.json", tmp_path / "기본.json")
