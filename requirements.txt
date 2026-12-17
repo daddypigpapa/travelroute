@@ -4,3 +4,5 @@ httpx
 pyproj
 pytest
 truststore
+pillow
+numpy
