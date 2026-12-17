@@ -44,3 +44,12 @@ def test_profile_raises_on_dem_failure(monkeypatch):
     monkeypatch.setattr(dem, "elevation_at", boom)
     with pytest.raises(RuntimeError):
         elevation.profile(PATH)
+
+
+def test_profile_path_rounded_and_small(monkeypatch):
+    monkeypatch.setattr(dem, "elevation_at", lambda lng, lat: 100.0)
+    p = elevation.profile([[128.6, 35.87], [128.8, 37.75]])  # ~210km
+    for pt in p["path"]:
+        for v in pt:
+            assert len(repr(v).split(".")[1]) <= 6
+    assert len(json.dumps(p["path"])) < 100_000

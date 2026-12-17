@@ -30,7 +30,8 @@ def resample(path, step_m=60):
 
 
 def profile(path, step_m=60):
-    pts = resample(path, step_m)
+    # 소수 6자리(약 0.1m)로 반올림: 17자리 부동소수가 응답을 수백 KB 키우는 것을 막는다
+    pts = [(round(x, 6), round(y, 6), d) for x, y, d in resample(path, step_m)]
     return {
         "step_m": step_m,
         "dist_m": [int(round(d)) for _, _, d in pts],
