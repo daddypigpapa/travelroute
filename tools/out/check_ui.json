@@ -22,7 +22,7 @@
       "id": "G5d",
       "name": "index.html 증가량 <= 6000B(LF)",
       "result": "통과",
-      "evidence": "기준 10912B, 현재 13987B, 증가 3075B"
+      "evidence": "기준 10912B, 현재 14011B, 증가 3099B"
     },
     {
       "id": "G9a",
@@ -76,7 +76,7 @@
       "id": "G10d",
       "name": "#profile 높이 120px(CSS height)·캔버스 존재",
       "result": "통과",
-      "evidence": "CSS height 120px, 테두리 포함 121px, 캔버스 True"
+      "evidence": "CSS height 120px, 테두리 포함 120px, 캔버스 True"
     },
     {
       "id": "G10e",

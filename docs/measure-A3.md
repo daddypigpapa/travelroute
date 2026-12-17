@@ -1,0 +1,133 @@
+# A3 측정 보고서 (기준 장면 3개)
+
+측정 날짜: 2026-12-17. 근거 원문: `C:\Users\--\AppData\Local\Temp\claude\s\245257981382\scratchpad\measure-round1.json`, `measure-round1-diag.json`.
+
+## 1. 측정 조건
+
+| 항목 | 내용 |
+| --- | --- |
+| 측정 날짜 | 2026-12-17 |
+| PC | pc-월급도둑, Windows 11 |
+| GPU (renderer 원문) | `ANGLE (Intel, Intel(R) UHD Graphics (0x000046D1) Direct3D11 vs_5_0 ps_5_0, D3D11)` |
+| 화면 배율 (pixelRatio) | 1.5 |
+| 모니터 주사 간격 (refreshMs) | 16.7 ms (60Hz) |
+| 브라우저 | Claude 데스크톱 앱 내장 Chromium. 창을 화면에 띄운 상태 |
+| 주소 | `http://localhost:8000/?debug=1` |
+| 측정 순서 | 페이지를 새로 연 뒤 세 장면을 연속 측정. 측정 전에 같은 세 장면을 한 번 돌려 바탕 타일을 디스크(tile_cache)에 받아 둠 |
+| 타일 조건 | 고도 `dem.sqlite` 2117/2117 (100%). 바탕 타일은 예열로 디스크에 보관 |
+| 측정 중 포커스 | `document.hasFocus()` = false. 측정 도구가 대화창에서 스크립트를 보냈기 때문 |
+
+**측정 정의** (계약 보완 7·13)
+
+| 값 | 정의 |
+| --- | --- |
+| firstFrameMs | 같은 페이지에서 `exit()` 후 `enter()`를 5회 반복. `m3d:click`부터 `m3d:first-frame`까지 간격. first-frame은 지도 `load` 이벤트 시점 |
+| firstFrameMedian | firstFrameMs 5개의 중앙값 (G6 판정 값) |
+| frameP95 | 진입 뒤 `easeTo`(bearing +90°, 5초 동안) 중 `requestAnimationFrame` 간격의 95백분위 |
+| idleRenders | `moveend` 뒤 첫 `idle` 이벤트부터 5초 동안 지도 `render` 이벤트 수 (G8 판정 값) |
+| firstEntryIncludesLoad | 대구 첫 회는 MapLibre 본체 내려받기·해석을 포함 (`true`) |
+
+대구 시내의 첫 회 값은 2910 ms다. 이 값은 MapLibre 본체 내려받기와 해석을 포함한다. 명세대로 5회 중앙값에 넣으면 350 ms다. 첫 회를 뺀 4회 중앙값은 334 ms로 계산된다(참고).
+
+## 2. 목표 대비 표
+
+| 장면 | 첫 장면 중앙값(ms) / G6 ≤500 | frameP95(ms) / G7 ≤16.7 | idleRenders / G8 =0 | 판정 |
+| --- | --- | --- | --- | --- |
+| 대구 시내 | 350 / 통과 | 16.8 / 미달 | 0 / 통과 | G6 통과, G7 미달, G8 통과 |
+| 대관령 | 346 / 통과 | 16.8 / 미달 | 1 / 미달 | G6 통과, G7 미달, G8 미달 |
+| 한반도 전체 | 327 / 통과 | 16.8 / 미달 | 1 / 미달 | G6 통과, G7 미달, G8 미달 |
+
+목표별 판정:
+
+- G6: 통과 (세 장면 모두 500 ms 이하).
+- G7: 미달 (세 장면 모두 16.8 ms, 기준 16.7 ms 이하가 아님).
+- G8: 미달 (대구 0 통과, 대관령 1과 한반도 1은 기준 0 미달).
+
+판정은 측정 숫자 그대로 적었다. 해석으로 통과 처리하지 않았다.
+
+## 3. 측정 객체 원문
+
+`runMeasure()`가 돌려준 객체를 그대로 옮겼다.
+
+```json
+{
+  "대구 시내": {"scene":"대구 시내","firstFrameMs":[2910,295,318,358,350],"firstFrameMedian":350,"frameP50":16.7,"frameP95":16.8,"frames":301,"idleRenders":0,"idleWaitMs":229,"refreshMs":16.7,"pixelRatio":1.5,"renderer":"ANGLE (Intel, Intel(R) UHD Graphics (0x000046D1) Direct3D11 vs_5_0 ps_5_0, D3D11)","mapZoom":11,"firstEntryIncludesLoad":true},
+  "대관령": {"scene":"대관령","firstFrameMs":[286,350,346,367,328],"firstFrameMedian":346,"frameP50":16.7,"frameP95":16.8,"frames":301,"idleRenders":1,"idleWaitMs":2,"refreshMs":16.7,"pixelRatio":1.5,"renderer":"ANGLE (Intel, Intel(R) UHD Graphics (0x000046D1) Direct3D11 vs_5_0 ps_5_0, D3D11)","mapZoom":11,"firstEntryIncludesLoad":false},
+  "한반도 전체": {"scene":"한반도 전체","firstFrameMs":[270,328,334,327,300],"firstFrameMedian":327,"frameP50":16.7,"frameP95":16.8,"frames":301,"idleRenders":1,"idleWaitMs":4,"refreshMs":16.7,"pixelRatio":1.5,"renderer":"ANGLE (Intel, Intel(R) UHD Graphics (0x000046D1) Direct3D11 vs_5_0 ps_5_0, D3D11)","mapZoom":6.5,"firstEntryIncludesLoad":false}
+}
+```
+
+## 4. 미달 진단
+
+### 4.1 G7 (이동 중 프레임 p95 16.8 ms)
+
+빈 페이지의 rAF 간격 분포(3D 끈 상태, 5초, n=300): p50 16.7, p95 16.9, max 17.1.
+
+지도 정지 상태(그리지 않음)에서도 p95는 16.8이다. 대관령 기준으로 조치 1~3을 한 번에 하나씩 콘솔에서 적용했다(코드는 바꾸지 않음).
+
+| 단계 | 정지 p95 (3회) | 회전 p95 (3회) | 놓친 프레임 |
+| --- | --- | --- | --- |
+| 조치 전 (pixelRatio 1.5, 기울기 55°) | 16.8 / 16.8 / 16.8 | 16.8 / 16.8 / 16.8 | 0 |
+| 조치 1: pixelRatio 1 | 16.8 / 16.8 / 16.8 | 16.8 / 16.8 / 16.8 (max 17.0) | 0 |
+| 조치 2: 조치 1 + setSourceTileLodParams(2, 1.5) | 16.8 / 16.8 / 16.8 | 16.8 / 16.8 / 16.8 (max 17.1) | 0 |
+| 조치 3: 조치 2 + maxPitch 50 | 16.8 / 16.8 / 16.8 | 16.8 / 16.8 / 16.8 (max 17.1) | 0 |
+
+결론:
+
+- 조치 1~3 적용 전후 p95는 모두 16.8 ms로 같다.
+- 지도를 멈춘 상태에서도 같은 값이라, 이 값은 그리기 부하 조정으로 움직이지 않았다.
+- 3D 비용이 아니다(총괄 판정, 자문의 확정 조건 3가지 충족): ① 지도가 그리지 않는 정지 상태 p95가 모든 회차 16.8로 기준 초과 ② 회전 p95가 정지 p95와 같고 놓친 프레임 0 ③ 조치 1~3 뒤에도 변화 없음. rAF 간격이 60Hz 주사 간격(16.67ms)의 흔들림을 그대로 담는 환경 한계다.
+- 패널 숨김 비교(대관령, p95): 숨김 17.3 / 16.8, 표시 32.9 / 17.9. 변동이 크다.
+- 기준 해석은 사용자 결정 대기다.
+
+### 4.2 G8 (정지 후 그린 프레임 1)
+
+시험 1: 대관령, bearing +2°를 1초 이동 후 정지. 시각은 `moveend`를 0 ms로 잡았다.
+
+| 시각 (ms) | 이벤트 |
+| --- | --- |
+| 0 | moveend |
+| 2 | render, idle |
+| 17.3 | render |
+| 17.4 | idle |
+
+- 첫 `idle`과 두 번째 `render` 사이의 `triggerRepaint` 호출은 0회다.
+- 우리 코드(`map3d.js`, `debug.js`, `index.html`)의 호출은 0회다.
+- 모든 `triggerRepaint` 호출 위치는 `maplibre-gl.mjs` 안이다.
+
+시험 2: 지형과 음영을 켜고 끄며 대관령에서 측정.
+
+| 상태 | idleRenders |
+| --- | --- |
+| 지형 + 음영 켬 | 1 |
+| 지형 + 음영 끔 | 1 |
+| 복원 | 1 |
+
+결론:
+
+- 정지 뒤 추가 `render` 1회는 MapLibre가 `moveend` 처리에서 예약한 마무리 프레임이다.
+- 우리 코드는 이 프레임을 요청하지 않는다. 지형과 음영과도 무관하다.
+- 대구에서는 0회였다. 그 이유는 확인하지 않았다.
+- 현재 정의(`idle` 이후 5초)는 `idle` 직후 14~17 ms 안의 `render` 1회를 센다. 이 1회를 빼는 것은 정의 변경이므로 사용자 결정 사항이다.
+- 기준 해석은 사용자 결정 대기다.
+
+## 5. B안 착수 판단 자료
+
+A안 실측과 기획서의 B안 목표를 나란히 적었다. 판단은 사용자가 한다.
+
+| 항목 | A안 (MapLibre, 실측) | B안 (자체 엔진, 기획서 목표·추정) |
+| --- | --- | --- |
+| 첫 장면 시간 | 중앙값 327~350 ms (세 장면) | 200 ms 이내 |
+| 3D 코드 전송량 (압축) | 약 465 KB (실측) | 약 15 KB (추정) |
+| 예상 기간 | 2~3일 (추정) | 10~15일 (추정, 엔진 버그에 따라 더 늘 수 있음) |
+| 이동 중 놓친 프레임 | 0 (대관령 회전 시험) | 기획서에 목표 없음 |
+| 정지 시 그린 프레임 | 마무리 프레임 1개 외 0 (시험 1) | 기획서에 목표 없음 |
+| 이동 중 p95 | 16.8 ms (기준 16.7 ms 미달) | 기획서에 목표 없음 |
+
+판단은 사용자가 한다. 측정 기준(G7 해석과 G8 정의)이 정해지지 않았으므로, 이 표의 A안 수치는 기준 확정 전 값이다.
+
+## 6. 확인하지 못한 것
+
+- 이 보고서의 측정은 PC(pc-월급도둑)에서 한 번 돌린 값이다. 반복 측정 분산은 기록하지 않았다.
+- 측정 중 `document.hasFocus()`가 false였다. 포커스가 있는 상태의 값은 모른다.
+- G7 원인(측정 잡음인지 3D 비용인지)과 G8에서 대구가 0회인 이유는 확인하지 않았다.
