@@ -8,7 +8,9 @@
 // 움직이거나 타일이 도착할 때만 그린다. 멈춰 있으면 프레임을 만들지 않는다.
 const R = 6378137, HALF = Math.PI * R;            // 웹 메르카토르 반지름, 세계 절반 폭(m)
 const N = 257, GRID = 65, LAYERS = 256, MIPS = 9; // 바탕 256→1 밉맵 9단계
-const ROOT_Z = 6, MAX_Z = 11, MAX_DRAW = 96, MAX_INFLIGHT = 8;
+const ROOT_Z = 6, MAX_Z = 11, MAX_DRAW = 96, MAX_INFLIGHT = 8;   // MAX_Z: 고도 자료의 가장 세밀한 단계
+const BASE_MAX_Z = 18;   // 바탕 지도는 더 세밀하게(가까이 확대해도 뭉개지지 않게). MapLibre 바탕은 z19까지
+const MIN_DIST = 150;    // 카메라가 다가갈 수 있는 가장 가까운 거리(m)
 // 바탕 화소 하나가 화면에서 차지해도 되는 크기(CSS 화소). MapLibre는 확대 단계를 반올림해 √2까지 허용한다. 같은 기준
 const ERR_CSS = Math.SQRT2;
 const UPLOAD_MS = 4, SLOW_MS = 16, SLOW_N = 30;   // 움직이는 30프레임의 그리기 시간(CPU+GPU) 중앙값이 16ms를 넘으면 한 단계 낮춘다
@@ -33,8 +35,9 @@ out vec3 vUV; out float vSize; flat out vec4 vElev;
 void main() {
   vec2 g = clamp(aGrid, 0.0, uCells);
   vec2 ue = aElev.yz + g / uCells * aElev.w;   // 고도 타일 안 위치(0~1)
-  vec4 e = texelFetch(uElev, ivec3(ivec2(floor(ue * 256.0 + 0.5)), int(aElev.x)), 0);
-  float h = (floor(e.r * 255.0 + 0.5) + floor(e.g * 255.0 + 0.5) * 256.0) * 0.1 * uZ;
+  // 쌍선형: 고도 화소 한 칸에 정점이 여럿 들어가는 세밀한 바탕(z12~)에서 계단이 생기지 않게. 두 바이트를 따로 보간해도 합과 같다
+  vec4 e = textureLod(uElev, vec3((ue * 256.0 + 0.5) / 257.0, aElev.x), 0.0);
+  float h = (e.r * 255.0 + e.g * 65280.0) * 0.1 * uZ;
   if (g != aGrid) h -= aTile.z * 0.03;   // 치마: 세밀도가 다른 이웃과의 틈을 아래로 늘린 벽으로 가린다
   vec2 uv = g / uCells;
   vUV = vec3(uv, aTile.w); vSize = aTile.z; vElev = aElev;
@@ -341,7 +344,7 @@ function tile(z, x, y, parent) {
   let t = S.cache.get(key);
   if (!t) {
     const size = tileSize(z);
-    const [lo, hi] = RANGES?.get(key) ?? (hasDem({z, x, y}) ? null : [0, 0])   // 고도 자료가 없는 곳은 바다 0
+    const [lo, hi] = RANGES?.get(key) ?? (z > MAX_Z || hasDem({z, x, y}) ? null : [0, 0])   // 고도 자료가 없는 곳은 바다 0
       ?? (parent ? [parent.lo, parent.hi] : H_UNKNOWN);
     t = {key, z, x, y, size, west: -HALF + x * size, north: HALF - y * size, lo, hi,
       state: 0, layer: -1, h: null, ctrl: null, used: 0, kids: null};   // state 0 없음, 1 받는 중, 2 GPU에 있음
@@ -350,8 +353,8 @@ function tile(z, x, y, parent) {
   return t;
 }
 // 고도는 바탕보다 두 단계 거친 타일에서 가져온다(MapLibre 지형과 같은 차이: 한반도 전체에서 바탕 z8·고도 z6).
-// 바탕은 z11에서 멈추므로(MapLibre는 z13까지) 가장 세밀한 z11은 고도도 z11을 쓴다. 한 고도 타일을 여러 바탕 타일이 함께 쓴다
-const demZ = z => z >= MAX_Z ? MAX_Z : Math.max(5, z - 2);
+// 고도 자료는 z11까지라 더 세밀한 바탕(z12~)은 z11 고도를 쓴다. 한 고도 타일을 여러 바탕 타일이 함께 쓴다
+const demZ = z => Math.max(5, Math.min(MAX_Z, z - 2));
 function elevOf(t) {
   if (t.e) return t.e;
   const z = demZ(t.z), dz = t.z - z, x = t.x >> dz, y = t.y >> dz, key = `${z}/${x}/${y}`;
@@ -393,7 +396,7 @@ function select(planes, eye) {
       const b = box(t), m = cull(planes, b, mask);
       if (m < 0) { culled++; return []; }
       t.used = S.frame; elevOf(t).used = S.frame;
-      if (t.z >= MAX_Z || screenErr(t, b, eye) <= thr) {   // 잎
+      if (t.z >= BASE_MAX_Z || screenErr(t, b, eye) <= thr) {   // 잎
         leaves++;
         if (ready(t)) return [t];
         need++; ask(t, 100 - t.z);
@@ -586,7 +589,7 @@ function draw(now) {
   S.prof = {upload: t1 - t0, camera: t2 - t1, select: t3 - t2, terrain: t4 - t3, overlays: t5 - t4, cpu: t5 - t0, gpu: S.gpuMs};
   S.frames++;
   pace(now, t5 - t0 + (S.gpuMs ?? 0));
-  if (S.uploads.length || S.anim || S.inertia) render();   // 남은 올리기·움직임은 다음 프레임에
+  if (S.uploads.length || S.anim || S.inertia || S.zoom) render();   // 남은 올리기·움직임은 다음 프레임에
   emit('render');
   S.zs = out.reduce((a, t) => (a[t.z] = (a[t.z] || 0) + 1, a), {});
   if (!S.firstDone && out.length && !need) {   // 필요한 세밀도의 타일(잎)이 모두 GPU에 올라간 첫 장면
@@ -602,6 +605,16 @@ function motion(now) {
     const k = Math.min(1, (now - a.t0) / a.dur);
     S.cam.az = a.from + (a.to - a.from) * a.ease(k);
     if (k >= 1) { S.anim = null; emit('moveend'); }   // 같은 프레임의 render·idle보다 먼저 (MapLibre 순서)
+  }
+  const z = S.zoom;   // 휠 확대·축소: 목표 거리로 지수적으로 다가가며, 커서 아래 지점이 제자리에 있게 중심을 옮긴다
+  if (z) {
+    const c = S.cam, t = performance.now(), dt = Math.min(t - z.t, 50); z.t = t;
+    const d = c.dist + (z.target - c.dist) * (1 - Math.exp(-dt / 70)), f = d / c.dist;
+    const m = 2 * c.dist * Math.tan(FOV / 2) / S.canvas.clientHeight, s = Math.sin(c.az), co = Math.cos(c.az);
+    c.x += (1 - f) * (z.px * co - z.py * s) * m;   // 화면 오른쪽=(cos, -sin), 위쪽=앞=(sin, cos). 끌기와 같은 근사
+    c.y += (1 - f) * (-z.px * s - z.py * co) * m;
+    c.dist = d;
+    if (Math.abs(z.target - d) / d < 0.002) { c.dist = z.target; S.zoom = null; }
   }
   const v = S.inertia;
   if (v) {
@@ -692,7 +705,9 @@ function bindInput(canvas) {
     e.preventDefault();
     if (!S) return;
     S.inertia = null;
-    S.cam.dist = Math.min(3e6, Math.max(500, S.cam.dist * Math.exp(e.deltaY * 0.001)));
+    const r = canvas.getBoundingClientRect();
+    S.zoom = {target: Math.min(3e6, Math.max(MIN_DIST, (S.zoom?.target ?? S.cam.dist) * Math.exp(e.deltaY * 0.002))),
+      px: e.clientX - r.left - r.width / 2, py: e.clientY - r.top - r.height / 2, t: performance.now()};
     render();
   }, {passive: false});
 }
@@ -728,7 +743,7 @@ export async function enter({container, center, zoom, plan = null, markers = [],
     uploads: [], anim: null, inertia: null, level: 0, costs: [], lastDraw: null, ev: {}, api: null,
     tq: gl.getExtension('EXT_disjoint_timer_query_webgl2'), queries: [], q: null, gpuMs: null,
     exag: exaggeration, zScale: exaggeration / Math.cos(center[0] * Math.PI / 180),   // 메르카토르는 위도만큼 늘어난다
-    cam: {x: cx, y: cy, az: 0, pitch: 55 * Math.PI / 180, dist: Math.max(dist, 2000)}};
+    cam: {x: cx, y: cy, az: 0, pitch: 55 * Math.PI / 180, dist: Math.max(dist, 2000)}, zoom: null};
   const [w, s, e, n] = BOUNDS, [x0, y0] = tileOf(...toMerc(n, w), ROOT_Z), [x1, y1] = tileOf(...toMerc(s, e), ROOT_Z);
   for (let y = y0; y <= y1; y++) for (let x = x0; x <= x1; x++) S.roots.push(tile(ROOT_Z, x, y, null));
   buildRoute(plan);
