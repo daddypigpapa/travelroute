@@ -79,30 +79,53 @@ async function measureScene(name) {
   const mapZoom = r1(map.getZoom());
   if (!map.loaded()) await once(map, 'idle', 5000); // 이미 idle이면 기다리지 않음(이벤트 놓침 방지)
 
+  // 정지 기준선(보완 15): idle 상태에서 rAF 5초 간격. 이 동안 render가 없어야 기준선이 유효.
+  const bs = [];
+  let baseRenders = 0;
+  const onB = () => baseRenders++;
+  map.on('render', onB);
+  await new Promise(res => { const f = t => { bs.push(t); t - bs[0] >= 5000 ? res() : requestAnimationFrame(f); }; requestAnimationFrame(f); });
+  map.off('render', onB);
+  const bd = bs.slice(1).map((t, i) => t - bs[i]);
+
   // 이동 5초: rAF 간격
   const stamps = [];
   let raf = true;
   const loop = t => { stamps.push(t); if (raf) requestAnimationFrame(loop); };
   requestAnimationFrame(loop);
-  // moveend 핸들러 안에서 동기로 idle을 건다: _render가 moveend→idle을 한 호출에서 낼 수 있다.
-  let tEnd = null, idleAt = null, idleRenders = null;
-  const onR = () => idleRenders++;
+  // 리스너는 moveend 핸들러 안에서 동기로 건다: _render가 moveend→idle을 한 호출에서 낼 수 있다.
+  // 마지막 idle = idle 뒤 200ms 동안 render가 없는 idle(최대 10회). 그 뒤 5초의 render 수가 idleRenders.
+  let tEnd = null, idleAt = null, idleRenders = null, trailingRenders = null;
   const idleDone = new Promise(res => {
     const to = setTimeout(res, 40000);
     map.once('moveend', () => {
       tEnd = performance.now(); raf = false; // 이동 구간 rAF 수집 종료
-      map.once('idle', () => { idleAt = performance.now(); idleRenders = 0; map.on('render', onR); clearTimeout(to); res(); });
+      let n = 0, seen = false, first = false, fin = false;
+      const onR = () => { if (fin) idleRenders++; else if (first) { trailingRenders++; seen = true; } };
+      const onI = () => {
+        n++; seen = false;
+        if (!first) { first = true; trailingRenders = 0; }
+        setTimeout(() => {
+          if (fin || (seen && n < 10)) return;
+          fin = true; idleAt = performance.now() - 200; idleRenders = 0; map.off('idle', onI); clearTimeout(to); res();
+        }, 200);
+      };
+      map.on('render', onR); map.on('idle', onI);
+      idleDone.then(() => setTimeout(() => map.off('render', onR), 5000));
     });
   });
   map.easeTo({ bearing: map.getBearing() + 90, duration: 5000, easing: t => t, essential: true });
   await idleDone;
-  if (idleAt !== null) { await sleep(5000); map.off('render', onR); } // moveend 뒤 첫 idle부터 5초
+  if (idleAt !== null) await sleep(5000); // 마지막 idle부터 5초
   const ds = stamps.slice(1).map((t, i) => t - stamps[i]);
   const gl = rendererName(map);
   return {
     scene: name, firstFrameMs, firstFrameMedian: median(firstFrameMs),
     frameP50: r1(pct(ds, 50)), frameP95: r1(pct(ds, 95)), frames: ds.length,
-    idleRenders, idleWaitMs: idleAt === null ? null : Math.round(idleAt - tEnd),
+    idleRenders, trailingRenders, idleBaseP50: r1(pct(bd, 50)), idleBaseP95: r1(pct(bd, 95)), idleBaseRenders: baseRenders,
+    droppedFrames: ds.filter(d => d > 1.5 * refresh).length,
+    definition: 'G7=frameP95<=idleBaseP95, G8=last-idle',
+    idleWaitMs: idleAt === null ? null : Math.round(idleAt - tEnd),
     refreshMs: refresh, pixelRatio: map.getPixelRatio(), renderer: gl,
     mapZoom, firstEntryIncludesLoad: includesLoad,
   };
