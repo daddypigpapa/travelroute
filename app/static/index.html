@@ -161,8 +161,9 @@ function showProfile(d) {
   });
   return graph.then(go);
 }
-// 3D: 버튼을 누를 때만 엔진을 받는다. ?engine=b 이면 B안 자체 엔진(terrain.js), 아니면 MapLibre(map3d.js)
-const ENGINE_3D = new URLSearchParams(location.search).get('engine') === 'b' ? '/static/terrain.js' : '/static/map3d.js';
+// 3D: 버튼을 누를 때만 엔진을 받는다. 기본은 B안 자체 엔진(terrain.js).
+// A안 MapLibre(map3d.js)는 지우지 않고 보존한다: ?engine=a 로 쓴다(비교·되돌리기용). ?engine=b 도 그대로 B안
+const ENGINE_3D = new URLSearchParams(location.search).get('engine') === 'a' ? '/static/map3d.js' : '/static/terrain.js';
 const app3d = window.app3d = {m3d: null, on: false,
   async enter(o = {}) {
     performance.mark('m3d:click');
