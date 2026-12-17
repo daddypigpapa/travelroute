@@ -1,7 +1,9 @@
 """고도 타일(terrarium) 저장·제공·고도 조회."""
 import io
+import json
 import math
 import sqlite3
+import threading
 import time
 from pathlib import Path
 from functools import lru_cache
@@ -118,6 +120,38 @@ def get16(z, x, y):
     finally:
         c.close()
     return data, lo, hi
+
+
+# 모든 타일의 고도 범위. 브라우저가 받기 전에 타일 상자를 정확히 알아야, 첫 프레임에 필요한 타일을
+# 한꺼번에 고를 수 있다(모르면 넓게 어림해 더 세밀한 타일을 골랐다가 범위가 좁혀지면 다시 고른다).
+# 저장된 원본 PNG만 쓴다(외부 요청 없음). 한 번 계산해 ranges 표에 두고, 새로 저장된 타일만 더 계산한다.
+_ranges_lock = threading.Lock()
+
+
+def ranges():
+    """[(z, x, y, 최저, 최고)], 0.1m 단위, 바다 0. 이웃 이음 화소는 빼고 타일 자신의 256×256으로 잰다."""
+    with _ranges_lock:
+        c = _connect()
+        try:
+            c.execute("CREATE TABLE IF NOT EXISTS ranges (z INTEGER, x INTEGER, y INTEGER, lo INTEGER NOT NULL, "
+                      "hi INTEGER NOT NULL, PRIMARY KEY (z, x, y)) WITHOUT ROWID")
+            todo = c.execute("SELECT t.z, t.x, t.y FROM tiles t LEFT JOIN ranges r "
+                             "ON r.z = t.z AND r.x = t.x AND r.y = t.y WHERE r.z IS NULL").fetchall()
+            for z, x, y in todo:
+                if not 5 <= z <= MAX_Z or (z, x, y) not in _tileset(z):
+                    continue
+                v = np.clip(np.rint(_meters(z, x, y) * 10), 0, 65535)
+                c.execute("INSERT OR IGNORE INTO ranges VALUES (?,?,?,?,?)", (z, x, y, int(v.min()), int(v.max())))
+            c.commit()
+            return c.execute("SELECT z, x, y, lo, hi FROM ranges ORDER BY z, x, y").fetchall()
+        finally:
+            c.close()
+
+
+@router.get("/dem16/ranges")
+def dem16_ranges():
+    return Response(json.dumps(ranges(), separators=(",", ":")), media_type="application/json",
+                    headers={"Cache-Control": "no-cache"})
 
 
 @router.get("/dem16/{z}/{x}/{y}")

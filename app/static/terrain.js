@@ -13,6 +13,11 @@ const UPLOAD_MS = 4, SLOW_MS = 16, SLOW_N = 30;   // 움직이는 30프레임의
 const FOV = 40 * Math.PI / 180, MAX_PITCH = 75 * Math.PI / 180;
 const BOUNDS = [124.5, 33.0, 131.0, 38.7];        // 서, 남, 동, 북 (map3d.js와 같다)
 const SKY = [0xaa / 255, 0xd3 / 255, 0xdf / 255];
+// 서버가 아는 모든 타일의 고도 범위(m). 모듈을 받을 때 한 번 요청한다. 있으면 받기 전부터 타일 상자가 정확해
+// 첫 프레임에 필요한 타일을 한꺼번에 고른다. 실패하면 아래 어림(H_UNKNOWN, 부모 범위)으로 돌아간다
+let RANGES = null;
+const rangesReady = fetch('/dem16/ranges').then(r => r.ok ? r.json() : [])
+  .then(a => { RANGES = new Map(a.map(([z, x, y, lo, hi]) => [`${z}/${x}/${y}`, [lo / 10, hi / 10]])); }, () => {});
 const H_UNKNOWN = [0, 2000];                       // 아직 모르는 뿌리의 고도 범위(m). 자식은 부모 범위를 물려받는다
 
 const VS = `#version 300 es
@@ -185,6 +190,14 @@ function setup(gl) {
   };
   tex(0, N, gl.RG8, 1);         // 고도 257×257, R=하위 G=상위 바이트. 약 34MB
   tex(1, 256, gl.RGBA8, MIPS);  // 바탕 지도, 층별 밉맵. 약 90MB
+  // WebGL은 새 텍스처를 처음 쓸 때 통째로 0으로 지운다(256층이면 약 180ms). 타일을 받는 동안 GPU가 미리 지우게
+  // 지금 한 화소씩 건드려 둔다. 그러지 않으면 첫 타일을 올리는 프레임이 그만큼 늦는다
+  gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1);
+  gl.activeTexture(gl.TEXTURE0);
+  gl.texSubImage3D(gl.TEXTURE_2D_ARRAY, 0, 0, 0, 0, 1, 1, 1, gl.RG, gl.UNSIGNED_BYTE, new Uint8Array(2));
+  gl.activeTexture(gl.TEXTURE1);
+  for (let k = 0; k < MIPS; k++) gl.texSubImage3D(gl.TEXTURE_2D_ARRAY, k, 0, 0, 0, 1, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, new Uint8Array(4));
+  gl.flush();
   gl.useProgram(prog);
   gl.uniform1i(gl.getUniformLocation(prog, 'uElev'), 0);
   gl.uniform1i(gl.getUniformLocation(prog, 'uBase'), 1);
@@ -320,7 +333,8 @@ function tile(z, x, y, parent) {
   let t = S.cache.get(key);
   if (!t) {
     const size = tileSize(z);
-    const [lo, hi] = parent ? [parent.lo, parent.hi] : H_UNKNOWN;
+    const [lo, hi] = RANGES?.get(key) ?? (hasDem({z, x, y}) ? null : [0, 0])   // 고도 자료가 없는 곳은 바다 0
+      ?? (parent ? [parent.lo, parent.hi] : H_UNKNOWN);
     t = {key, z, x, y, size, west: -HALF + x * size, north: HALF - y * size, lo, hi,
       state: 0, layer: -1, h: null, ctrl: null, used: 0, kids: null};   // state 0 없음, 1 받는 중, 2 GPU에 있음
     S.cache.set(key, t);
@@ -408,19 +422,22 @@ function hasDem(t) {
 }
 
 async function load(t) {
-  const me = S, ctrl = t.ctrl = new AbortController();
+  const me = S, ctrl = t.ctrl = new AbortController(), tl = S.firstDone ? null : S.tl, tr = performance.now();
   t.state = 1; S.inflight++;
+  if (tl) { tl.req++; tl.firstReq ??= tr - tl.t0; tl.lastReq = tr - tl.t0; }
   try {
     const [er, blob] = await Promise.all([
       hasDem(t) ? fetch(`/dem16/${t.z}/${t.x}/${t.y}`, {signal: ctrl.signal}) : null,
       fetch(`/tiles/${t.z}/${t.x}/${t.y}.png`, {signal: ctrl.signal}).then(r => r.blob()),
     ]);
     const elev = er?.ok ? await er.arrayBuffer() : null;
+    const tf = performance.now();
     const full = await createImageBitmap(blob);   // PNG 해독은 한 번만. 축소본은 해독한 그림에서 만든다(메인 스레드 밖)
     const mips = [full, ...await Promise.all(Array.from({length: MIPS - 1}, (_, k) =>
       createImageBitmap(full, {resizeWidth: 256 >> (k + 1), resizeHeight: 256 >> (k + 1), resizeQuality: 'medium'})))];
     if (S !== me || t.ctrl !== ctrl) { mips.forEach(b => b.close()); return; }
     S.inflight--; t.ctrl = null;   // state는 1 그대로: 올리기 줄에서 기다린다
+    if (tl) { const tg = performance.now(); tl.got++; tl.netMs += tf - tr; tl.decodeMs += tg - tf; tl.lastGot = tg - tl.t0; }
     S.uploads.push({t, elev, mips, range: er?.ok ? [+er.headers.get('X-Elev-Min') / 10, +er.headers.get('X-Elev-Max') / 10] : [0, 0]});
     render();
   } catch (e) {
@@ -435,7 +452,7 @@ function upload({t, elev, mips, range}) {   // draw() 앞머리에서 예산 안
   const {gl} = S;
   t.h = elev ? new Uint16Array(elev) : new Uint16Array(N * N);   // 범위 밖(404)은 바다 0
   [t.lo, t.hi] = range;
-  for (const k of t.kids || []) if (k.state === 0) { k.lo = t.lo; k.hi = t.hi; }   // 아직 모르는 자식은 부모 범위로 좁힌다
+  for (const k of t.kids || []) if (k.state === 0 && !RANGES?.has(k.key)) { k.lo = t.lo; k.hi = t.hi; }   // 아직 모르는 자식은 부모 범위로 좁힌다
   gl.activeTexture(gl.TEXTURE0);
   gl.texSubImage3D(gl.TEXTURE_2D_ARRAY, 0, 0, 0, layer, N, N, 1, gl.RG, gl.UNSIGNED_BYTE, new Uint8Array(t.h.buffer));
   gl.activeTexture(gl.TEXTURE1);
@@ -479,6 +496,7 @@ function draw(now) {
   const t0 = performance.now();   // 올리기: 지난 프레임에 쓴 층은 건드리지 않게 frame을 올리기 전에
   for (let i = 0; S.uploads.length && (i === 0 || performance.now() - t0 < UPLOAD_MS); i++) upload(S.uploads.shift());
   const t1 = performance.now();
+  if (!S.firstDone) { const tl = S.tl; tl.frames++; tl.upMs += t1 - t0; tl.firstFrame ??= t0 - tl.t0; }
   S.frame++;
   motion(now);
   const {gl, g, cam} = S;
@@ -513,7 +531,7 @@ function draw(now) {
   emit('render');
   S.zs = out.reduce((a, t) => (a[t.z] = (a[t.z] || 0) + 1, a), {});
   if (!S.firstDone && out.length && !need) {   // 필요한 세밀도의 타일(잎)이 모두 GPU에 올라간 첫 장면
-    S.firstDone = true; performance.mark('m3d:first-frame'); S.resolveFirst?.();
+    S.firstDone = true; S.tl.first = performance.now() - S.tl.t0; performance.mark('m3d:first-frame'); S.resolveFirst?.();
   }
   if (!S.raf && !want.size && !S.inflight && !S.uploads.length) emit('idle');
 }
@@ -620,17 +638,32 @@ function bindInput(canvas) {
   }, {passive: false});
 }
 
-export async function enter({container, center, zoom, plan = null, markers = [], exaggeration = 1.5}) {
-  if (S) exit();
+// 캔버스·WebGL 문맥·셰이더·텍스처 배열은 3D를 나갔다 다시 들어와도 다시 쓴다.
+// 새로 만들면 셰이더 번역과 텍스처 첫 지우기(약 180ms)를 진입마다 다시 치른다. 타일 기록은 진입마다 새로 시작한다
+let POOL = null;
+function pool() {
+  if (POOL && !POOL.gl.isContextLost()) return POOL;
   const canvas = document.createElement('canvas');
   canvas.style.cssText = 'width:100%;height:100%;display:block;touch-action:none';
-  container.appendChild(canvas);
   const gl = canvas.getContext('webgl2', {antialias: false, powerPreference: 'high-performance'});
-  if (!gl) { canvas.remove(); throw new Error('WebGL2를 쓸 수 없다'); }
+  if (!gl) throw new Error('WebGL2를 쓸 수 없다');
+  POOL = {canvas, gl, g: setup(gl)};
+  bindInput(canvas);
+  return POOL;
+}
+
+export async function enter({container, center, zoom, plan = null, markers = [], exaggeration = 1.5}) {
+  if (S) exit();
+  const p = pool();   // 텍스처 지우기가 아래 범위표 기다림과 겹치게 먼저 만든다
+  await rangesReady;   // 첫 진입에만 기다린다(작은 JSON 한 번)
+  if (S) exit();
+  const {canvas, gl} = p;
+  container.appendChild(canvas);
   const [cx, cy] = toMerc(center[0], center[1]);
   const dist = canvas.clientHeight * mpp(zoom) / 2 / Math.tan(FOV / 2) * 1.2;
-  S = {canvas, gl, g: setup(gl), cache: new Map(), roots: [], free: Array.from({length: LAYERS}, (_, i) => LAYERS - 1 - i),
+  S = {canvas, gl, g: p.g, cache: new Map(), roots: [], free: Array.from({length: LAYERS}, (_, i) => LAYERS - 1 - i),
     markers, cursor: null, popup: null, pts: null, mvp: null, routeOrigin: null, routeBox: null,
+    tl: {t0: performance.now(), req: 0, got: 0, frames: 0, upMs: 0, netMs: 0, decodeMs: 0},   // 첫 장면 시간 구성(stats().tl)
     raf: 0, frame: 0, frames: 0, loaded: 0, inflight: 0, firstDone: false, last: null, zs: {},
     uploads: [], anim: null, inertia: null, level: 0, costs: [], lastDraw: null, ev: {}, api: null,
     tq: gl.getExtension('EXT_disjoint_timer_query_webgl2'), queries: [], q: null, gpuMs: null,
@@ -651,7 +684,6 @@ export async function enter({container, center, zoom, plan = null, markers = [],
     render();
   };
   S.ro = new ResizeObserver(fit); S.ro.observe(canvas); fit();
-  bindInput(canvas);
   const me = S;
   await new Promise(r => { me.resolveFirst = r; me.settle = r; });   // 첫 장면 완성 또는 exit
 }
@@ -666,7 +698,7 @@ export function exit() {
   closePopup();
   S.ro.disconnect();
   if (S.raf) cancelAnimationFrame(S.raf);
-  gl.getExtension('WEBGL_lose_context')?.loseContext();
+  for (const q of S.queries) gl.deleteQuery(q);   // 문맥은 다음 진입에 다시 쓴다(pool)
   canvas.remove();
   const f = S.settle; S = null; f?.();
   return r;
@@ -709,7 +741,7 @@ export const getMap = () => S && (S.api ??= {
   },
 });
 // 디버그: 그린 타일 수, 건너뛴(컬링) 수, 확대 단계별 개수, 받는 중, 캐시
-export const stats = () => S && {frames: S.frames, routeVerts: S.g.route.n, points: S.pts?.length ?? 0, popup: !!S.popup, level: S.level, prof: S.prof, uploads: S.uploads.length, ...S.last, zs: S.zs, inflight: S.inflight, loaded: S.loaded,
+export const stats = () => S && {frames: S.frames, routeVerts: S.g.route.n, points: S.pts?.length ?? 0, popup: !!S.popup, level: S.level, prof: S.prof, tl: S.tl, uploads: S.uploads.length, ...S.last, zs: S.zs, inflight: S.inflight, loaded: S.loaded,
   gpuTiles: [...S.cache.values()].filter(t => t.state === 2).length, freeLayers: S.free.length, cam: {...S.cam}};
 // 디버그: 후보의 화면 좌표 (점검 스크립트가 클릭 위치로 쓴다)
 export const markerScreen = () => S?.pts?.filter(q => q.mk).map(q => project(q.pos)) ?? [];

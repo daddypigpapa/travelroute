@@ -96,3 +96,16 @@ def test_all_zoom_levels_ok(env, z):
     c, _, _ = env
     t = sorted(dem._tileset(z))[0]
     assert c.get(f"/dem16/{t[0]}/{t[1]}/{t[2]}").status_code == 200
+
+
+def test_ranges_from_stored_tiles_only(env):
+    c, calls, fake = env
+    z, x, y = dem.korea_tiles(9, 9)[3]
+    fake.body = png(lambda i, j: -5 if i < 10 else 300 + j)   # 바다는 0으로
+    c.get(f"/dem/{z}/{x}/{y}.png")                            # 한 장만 저장
+    n = len(calls)
+    r = c.get("/dem16/ranges")
+    assert r.status_code == 200 and r.headers["cache-control"] == "no-cache"
+    assert r.json() == [[z, x, y, 0, 5550]]
+    assert len(calls) == n                                    # 범위 계산은 외부에 묻지 않는다
+    assert c.get("/dem16/ranges").json() == [[z, x, y, 0, 5550]]   # 두 번째는 표에서

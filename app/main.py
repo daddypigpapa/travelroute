@@ -1,7 +1,9 @@
 """실행: uvicorn app.main:app --host 127.0.0.1 --port 8000"""
 import json
 import os
+import threading
 import time
+from contextlib import asynccontextmanager
 from datetime import datetime
 from pathlib import Path
 
@@ -18,7 +20,14 @@ ROOT = Path(__file__).resolve().parent.parent
 PRESETS = ROOT / "presets"
 TILE_DIR = ROOT / "tile_cache"   # 받은 지도 타일을 디스크에 보관(다시 열 때 인터넷 없이 바로 뜸)
 TILE_MAX_AGE = 30 * 86400        # 30일 지나면 새로 받는다(받기 실패하면 옛 타일을 그대로 씀)
-app = FastAPI(title="여행 루트 대시보드")
+@asynccontextmanager
+async def _lifespan(app):
+    # B안 3D가 첫 장면에 쓰는 고도 범위표를 미리 만들어 둔다(처음 한 번 약 8초, 뒤로는 새 타일만)
+    threading.Thread(target=dem.ranges, daemon=True).start()
+    yield
+
+
+app = FastAPI(title="여행 루트 대시보드", lifespan=_lifespan)
 
 
 class CachedStatic(StaticFiles):
