@@ -2,19 +2,68 @@
 
 집에서 목적지까지 경로를 잡고, 규칙 프리셋에 따라 주유소·식당·숙소 후보를 고른다.
 
-## 설치 (서버 PC, PowerShell)
+## 설치 (PowerShell)
 ```powershell
 cd travelroute
-python -m venv .venv; .\.venv\Scripts\Activate.ps1
-pip install -r requirements.txt
-python -m uvicorn app.main:app --host (tailscale ip -4) --port 8000
+python -m venv .venv
+.\.venv\Scripts\python -m pip install -r requirements.txt
 ```
-접속: `http://<서버 Tailscale IP>:8000`
-테스트: `python -m pytest -q`
 
-화면에 로그인이 없으므로 `--host 0.0.0.0`은 쓰지 않는다. 공인 IP에 직결된 PC에서는 인터넷에 공개된다.
+## 실행
+```powershell
+.\.venv\Scripts\python -m uvicorn app.main:app --host 127.0.0.1 --port 8000
+```
+접속: `http://127.0.0.1:8000`
+
+서버는 `127.0.0.1`로만 연다. `--host 0.0.0.0`은 쓰지 않는다. 화면에 로그인이 없으므로 외부에 노출하면 누구나 접근한다. 원격 접속은 이번 범위에서 다루지 않는다.
+
+테스트: `.\.venv\Scripts\python -m pytest -q`
+
+## 3D 지도
+- 지도 위 `3D` 버튼(`#to3d`)을 누르면 3D로 들어간다. 다시 누르면 2D로 돌아온다.
+- 고도 과장은 `#exag`에서 1.0·1.5·2.0 중 고른다. 기본값은 1.5이다.
+- 산 음영(hillshade)은 켜진 상태로 나온다.
+- 화면 아래 고도 그래프(`#profile`)에 마우스를 올리면 지도에 같은 위치가 표시된다.
+- MapLibre GL JS 6.22.0은 `app/static/vendor/maplibre`에 있다. 3D 버튼을 누를 때만 받는다.
+
+## 고도 타일 사전 수집
+한국 범위 z5~z11 고도 타일 2,117장을 `dem.sqlite`에 받는다. 파일은 깃에 올라가지 않는다.
+```powershell
+.\.venv\Scripts\python -m scripts.prefetch_dem
+.\.venv\Scripts\python -m scripts.prefetch_dem --verify
+```
+- 첫 명령은 받는다. 이미 있는 타일은 건너뛰므로 중간에 끊겨도 다시 실행하면 이어서 받는다.
+- `--verify`는 보유 장수와 기대 장수를 찍는다. 100%일 때만 종료 코드 0을 준다.
+- OSM 바탕 지도는 정책상 미리 받지 않는다. 본 지역만 캐시한다.
+
+## 성능 측정
+1. 서버를 켠 뒤 브라우저에서 `http://127.0.0.1:8000/?debug=1`을 연다.
+2. 개발자 도구 콘솔에서 장면 하나를 측정한다: `await runMeasure('대구 시내')`, `await runMeasure('대관령')`, `await runMeasure('한반도 전체')`.
+3. 인자 없이 `await runMeasure()`를 실행하면 세 장면을 차례로 잰다.
+
+결과 객체의 주요 필드:
+| 필드 | 뜻 |
+|---|---|
+| `firstFrameMs` / `firstFrameMedian` | 3D 버튼부터 첫 프레임까지 밀리초(5회)와 중앙값 (G6) |
+| `frameP50` / `frameP95` | 5초 이동 중 프레임 간격 중앙값과 95백분위 (G7) |
+| `frames` | 이동 중 잰 프레임 수 |
+| `idleRenders` | 정지 후 5초 동안 그린 프레임 수 (G8) |
+| `idleWaitMs` | 이동 끝부터 정지(idle)까지 걸린 밀리초 |
+| `refreshMs` | 지도 없는 상태의 화면 갱신 간격 |
+| `pixelRatio`, `renderer`, `mapZoom` | 측정 조건 |
+| `firstEntryIncludesLoad` | 첫 진입이 라이브러리 내려받기를 포함했는지 |
+
+측정 결과는 `docs/measure-A3.md`에 정리한다.
+
+## 화면 자동 점검
+```powershell
+.\.venv\Scripts\python -m pip install -r requirements-dev.txt
+.\.venv\Scripts\python tools/check_ui.py
+```
+설치된 Edge 브라우저를 쓴다. 점검 도구 Playwright는 `requirements-dev.txt`에만 있다.
 
 ## 키 준비
+
 - 공유 파일 `~/claude/key.env`에 값 입력 (이 폴더의 `key.env`에 값을 넣으면 그 값이 우선): `kakao_rest_api`(사용), `kakao_javascript`·`kakao_native`(현재 미사용, 보관), `opinet_api`(사용)
 - 카카오 디벨로퍼스에서 앱 생성 → [카카오맵] 사용 설정, REST API 키 사용
 - 같은 키로 카카오모빌리티 자동차 길찾기 호출 (무료 쿼터 내)
