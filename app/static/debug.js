@@ -77,28 +77,26 @@ async function measureScene(name) {
   if (Math.abs(map.getPitch() - 55) > 0.5) map.jumpTo({ pitch: 55 });
   app.m3d.setExaggeration(1.5);
   const mapZoom = r1(map.getZoom());
-  await once(map, 'idle', 5000);
+  if (!map.loaded()) await once(map, 'idle', 5000); // 이미 idle이면 기다리지 않음(이벤트 놓침 방지)
 
   // 이동 5초: rAF 간격
   const stamps = [];
   let raf = true;
   const loop = t => { stamps.push(t); if (raf) requestAnimationFrame(loop); };
   requestAnimationFrame(loop);
-  const moveEnd = new Promise(r => map.once('moveend', () => r(performance.now())));
+  // moveend 핸들러 안에서 동기로 idle을 건다: _render가 moveend→idle을 한 호출에서 낼 수 있다.
+  let tEnd = null, idleAt = null, idleRenders = null;
+  const onR = () => idleRenders++;
+  const idleDone = new Promise(res => {
+    const to = setTimeout(res, 40000);
+    map.once('moveend', () => {
+      tEnd = performance.now(); raf = false; // 이동 구간 rAF 수집 종료
+      map.once('idle', () => { idleAt = performance.now(); idleRenders = 0; map.on('render', onR); clearTimeout(to); res(); });
+    });
+  });
   map.easeTo({ bearing: map.getBearing() + 90, duration: 5000, easing: t => t, essential: true });
-  const tEnd = await moveEnd;
-  raf = false;
-  // moveend 뒤 첫 idle부터 5초간 render 수
-  const idleP = once(map, 'idle', 30000);
-  const idleAt = await idleP ? performance.now() : null;
-  let idleRenders = null;
-  if (idleAt !== null) {
-    idleRenders = 0;
-    const onR = () => idleRenders++;
-    map.on('render', onR);
-    await sleep(5000);
-    map.off('render', onR);
-  }
+  await idleDone;
+  if (idleAt !== null) { await sleep(5000); map.off('render', onR); } // moveend 뒤 첫 idle부터 5초
   const ds = stamps.slice(1).map((t, i) => t - stamps[i]);
   const gl = rendererName(map);
   return {
