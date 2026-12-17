@@ -390,21 +390,29 @@ function freeLayer() {
   return l;
 }
 
+// 서버 /dem16이 가진 타일인지 (dem.py의 _range와 같은 계산: z5~z11, 한국 범위 모서리 타일 사이).
+// 밖이면 요청하지 않고 바다 0으로 둔다. MapLibre의 raster-dem bounds와 같은 동작이다
+function hasDem(t) {
+  if (t.z < 5 || t.z > MAX_Z) return false;
+  const [w, s, e, n] = BOUNDS, [x0, y0] = tileOf(...toMerc(n, w), t.z), [x1, y1] = tileOf(...toMerc(s, e), t.z);
+  return t.x >= x0 && t.x <= x1 && t.y >= y0 && t.y <= y1;
+}
+
 async function load(t) {
   const me = S, ctrl = t.ctrl = new AbortController();
   t.state = 1; S.inflight++;
   try {
     const [er, blob] = await Promise.all([
-      fetch(`/dem16/${t.z}/${t.x}/${t.y}`, {signal: ctrl.signal}),
+      hasDem(t) ? fetch(`/dem16/${t.z}/${t.x}/${t.y}`, {signal: ctrl.signal}) : null,
       fetch(`/tiles/${t.z}/${t.x}/${t.y}.png`, {signal: ctrl.signal}).then(r => r.blob()),
     ]);
-    const elev = er.ok ? await er.arrayBuffer() : null;
+    const elev = er?.ok ? await er.arrayBuffer() : null;
     const mips = await Promise.all(Array.from({length: MIPS}, (_, k) => k
       ? createImageBitmap(blob, {resizeWidth: 256 >> k, resizeHeight: 256 >> k, resizeQuality: 'medium'})
       : createImageBitmap(blob)));   // 축소본은 브라우저가 메인 스레드 밖에서 만든다
     if (S !== me || t.ctrl !== ctrl) { mips.forEach(b => b.close()); return; }
     S.inflight--; t.ctrl = null;   // state는 1 그대로: 올리기 줄에서 기다린다
-    S.uploads.push({t, elev, mips, range: er.ok ? [+er.headers.get('X-Elev-Min') / 10, +er.headers.get('X-Elev-Max') / 10] : [0, 0]});
+    S.uploads.push({t, elev, mips, range: er?.ok ? [+er.headers.get('X-Elev-Min') / 10, +er.headers.get('X-Elev-Max') / 10] : [0, 0]});
     render();
   } catch (e) {
     if (S === me && t.ctrl === ctrl) { t.ctrl = null; t.state = 0; S.inflight--; render(); }
