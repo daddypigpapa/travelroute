@@ -192,3 +192,45 @@ A안 실측과 기획서의 B안 목표를 나란히 적었다. A안 수치는 �
 {"scene":"한반도 전체","firstFrameMs":[649,572,518,561,539],"firstFrameMedian":561,"frameP50":8.3,"frameP95":8.6,"frames":601,"idleRenders":0,"trailingRenders":0,"idleBaseP50":8.3,"idleBaseP95":8.9,"idleBaseRenders":0,"droppedFrames":0,"idleWaitMs":9,"refreshMs":8.3,"pixelRatio":2,"mapZoom":6.5,"firstEntryIncludesLoad":false}]}
 ```
 (`definition`과 `renderer`는 모든 항목이 위 표와 같아 원문에서 뺐다.)
+
+## 9. B4 재측정: 첫 장면 개선 뒤 (2026-12-17)
+
+8절 이후 B안 첫 장면을 고쳤다(`7a0bb79`: 필요한 세밀도 타일 한꺼번에 요청, PNG 해독 한 번). 8절 측정과 그 뒤 한 번의 B안 측정은 브라우저에 남은 이전 `terrain.js`로 돌았다. 그래서 우리 JS를 `no-cache`로 바꾸고(`114070e`) 다시 쟀다.
+
+| 항목 | 내용 |
+| --- | --- |
+| 브라우저 / GPU | 8절과 같은 Chrome, `Intel(R) Iris(R) Xe Graphics (0x0000A7A0)` |
+| 캐시 | 개발자 도구 Disable cache 켬. A안·B안 같은 조건 |
+| 주사 간격 / 정지 기준선 | 8.3 ms / idleBaseP50 8.3 ms (유효) |
+| 새 코드 확인 | B안 콘솔에 `/dem16` 404 없음 |
+
+같은 Chrome에서 Intel 그래픽으로 잰 측정 중, Edge에서 소프트웨어 렌더러(`Microsoft Basic Render Driver`)로 잰 A안 1회는 프레임이 33~50 ms로 무효라 뺐다.
+
+| 장면 | A안 1회 / 2회 첫 장면 (ms) | B안 첫 장면 (ms) | 8절 B안 (ms) | frameP95 A / B (ms) | 놓친 프레임 A / B |
+| --- | --- | --- | --- | --- | --- |
+| 대구 시내 | 221 / 330 | 385 | 512 | 8.6·8.8 / 8.8 | 2·2 / 0 |
+| 대관령 | 198 / 358 | 303 | 440 | 8.7·8.8 / 8.6 | 0·0 / 0 |
+| 한반도 전체 | 178 / 237 | 456 | 561 | 8.5·8.8 / 8.7 | 0·2 / 0 |
+
+- 개선으로 B안 첫 장면이 19~31% 빨라졌다(8절 대비. 8절은 캐시가 있던 조건이라 정확한 비교는 아니다).
+- 대관령은 A안 두 측정 사이(198~358)에 들어 비긴 셈이다. 대구 시내와 한반도 전체는 A안 두 측정보다 모두 느리다. 한반도 전체는 약 2배 느리다.
+- 움직임은 두 안 모두 120Hz 주사 간격에 붙어 같다. 놓친 프레임은 B안이 0으로 조금 낫다.
+- **판정: B4 통과 기준(기준 장면 3개 모두 A안보다 빠를 것)에 미달.** 기획서 규칙에 따르면 A안을 남긴다.
+
+원문(`definition`·`renderer` 생략, 모두 위 표와 같음):
+
+```json
+{"A_run2": [
+{"scene":"대구 시내","firstFrameMs":[577,360,330,324,266],"firstFrameMedian":330,"frameP50":8.3,"frameP95":8.8,"frames":599,"idleRenders":0,"trailingRenders":1,"idleBaseP50":8.3,"idleBaseP95":8.7,"idleBaseRenders":0,"droppedFrames":2,"idleWaitMs":6,"refreshMs":8.3,"pixelRatio":2,"mapZoom":11,"firstEntryIncludesLoad":true},
+{"scene":"대관령","firstFrameMs":[396,465,293,358,272],"firstFrameMedian":358,"frameP50":8.3,"frameP95":8.8,"frames":601,"idleRenders":0,"trailingRenders":1,"idleBaseP50":8.3,"idleBaseP95":8.8,"idleBaseRenders":0,"droppedFrames":0,"idleWaitMs":6,"refreshMs":8.3,"pixelRatio":2,"mapZoom":11,"firstEntryIncludesLoad":false},
+{"scene":"한반도 전체","firstFrameMs":[235,210,245,237,270],"firstFrameMedian":237,"frameP50":8.3,"frameP95":8.8,"frames":599,"idleRenders":0,"trailingRenders":1,"idleBaseP50":8.3,"idleBaseP95":8.5,"idleBaseRenders":0,"droppedFrames":2,"idleWaitMs":7,"refreshMs":8.3,"pixelRatio":2,"mapZoom":6.5,"firstEntryIncludesLoad":false}],
+"A_run1": [
+{"scene":"대구 시내","firstFrameMs":[566,330,221,191,193],"firstFrameMedian":221,"frameP95":8.6,"droppedFrames":2},
+{"scene":"대관령","firstFrameMs":[259,309,184,183,198],"firstFrameMedian":198,"frameP95":8.7,"droppedFrames":0},
+{"scene":"한반도 전체","firstFrameMs":[229,214,165,167,178],"firstFrameMedian":178,"frameP95":8.5,"droppedFrames":0}],
+"B": [
+{"scene":"대구 시내","firstFrameMs":[520,385,432,355,290],"firstFrameMedian":385,"frameP50":8.3,"frameP95":8.8,"frames":601,"idleRenders":0,"trailingRenders":0,"idleBaseP50":8.3,"idleBaseP95":8.5,"idleBaseRenders":0,"droppedFrames":0,"idleWaitMs":12,"refreshMs":8.3,"pixelRatio":2,"mapZoom":11,"firstEntryIncludesLoad":true},
+{"scene":"대관령","firstFrameMs":[376,399,260,298,303],"firstFrameMedian":303,"frameP50":8.3,"frameP95":8.6,"frames":601,"idleRenders":0,"trailingRenders":0,"idleBaseP50":8.3,"idleBaseP95":8.6,"idleBaseRenders":0,"droppedFrames":0,"idleWaitMs":15,"refreshMs":8.3,"pixelRatio":2,"mapZoom":11,"firstEntryIncludesLoad":false},
+{"scene":"한반도 전체","firstFrameMs":[567,559,456,409,405],"firstFrameMedian":456,"frameP50":8.3,"frameP95":8.7,"frames":601,"idleRenders":0,"trailingRenders":0,"idleBaseP50":8.3,"idleBaseP95":8.8,"idleBaseRenders":0,"droppedFrames":0,"idleWaitMs":5,"refreshMs":8.3,"pixelRatio":2,"mapZoom":6.5,"firstEntryIncludesLoad":false}]}
+```
+(A_run1은 화면에 보인 값만 옮겼다.)
