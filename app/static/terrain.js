@@ -2,11 +2,14 @@
 // B1 뼈대 + B2 쿼드트리: z6 뿌리에서 내려가며 프러스텀 컬링(평면 마스크)과 화소 오차 LOD로 타일을 고르고,
 // 공유 격자(치마 포함) 하나로 인스턴싱 1회 그리기. 텍스처 배열 256층이 GPU 타일 캐시(LRU 교체)다.
 // B3: 경로는 화면 폭이 일정한 띠로 두 번 그린다(보이는 곳은 불투명, 산 뒤는 30%). 후보와 그래프 커서는 점으로 그린다.
-// 올리기 예산·관성·자동 낮추기(B4)는 아직 없다.
+// B4: GPU 올리기는 프레임당 4ms 안에서만, 끌기 관성, 그리기 시간(CPU + GPU 타이머)이 16ms를 넘으면
+// 해상도 배율 1 → 격자 33×33으로 자동 낮추기. 프레임 간격은 쓰지 않는다(창이 가려져 브라우저가 늦추면 오판한다).
+// getMap()은 측정 도구(debug.js)가 MapLibre와 같은 방식으로 잴 수 있게 render·idle·moveend 이벤트와 easeTo를 흉내 낸다.
 // 움직이거나 타일이 도착할 때만 그린다. 멈춰 있으면 프레임을 만들지 않는다.
 const R = 6378137, HALF = Math.PI * R;            // 웹 메르카토르 반지름, 세계 절반 폭(m)
 const N = 257, GRID = 65, LAYERS = 256, MIPS = 9; // 바탕 256→1 밉맵 9단계
 const ROOT_Z = 6, MAX_Z = 11, MAX_DRAW = 96, ERR_PX = 2, MAX_INFLIGHT = 6;
+const UPLOAD_MS = 4, SLOW_MS = 16, SLOW_N = 30;   // 움직이는 30프레임의 그리기 시간(CPU+GPU) 중앙값이 16ms를 넘으면 한 단계 낮춘다
 const FOV = 40 * Math.PI / 180, MAX_PITCH = 75 * Math.PI / 180;
 const BOUNDS = [124.5, 33.0, 131.0, 38.7];        // 서, 남, 동, 북 (map3d.js와 같다)
 const SKY = [0xaa / 255, 0xd3 / 255, 0xdf / 255];
@@ -14,16 +17,16 @@ const H_UNKNOWN = [0, 2000];                       // 아직 모르는 뿌리의
 
 const VS = `#version 300 es
 precision highp float; precision highp int; precision highp sampler2DArray;
-layout(location=0) in vec2 aGrid;   // -1..65. 가장자리 바깥 한 줄은 치마
+layout(location=0) in vec2 aGrid;   // -1..칸수+1. 가장자리 바깥 한 줄은 치마
 layout(location=1) in vec4 aTile;   // 서쪽 x, 북쪽 y (카메라 중심 기준 m), 한 변(m), 층
-uniform mat4 uMVP; uniform float uZ; uniform sampler2DArray uElev;
+uniform mat4 uMVP; uniform float uZ, uCells; uniform sampler2DArray uElev;
 out vec3 vUV; out float vSize;
 void main() {
-  vec2 g = clamp(aGrid, 0.0, 64.0);
-  vec4 e = texelFetch(uElev, ivec3(ivec2(g) * 4, int(aTile.w)), 0);
+  vec2 g = clamp(aGrid, 0.0, uCells);
+  vec4 e = texelFetch(uElev, ivec3(ivec2(g) * (256 / int(uCells)), int(aTile.w)), 0);
   float h = (floor(e.r * 255.0 + 0.5) + floor(e.g * 255.0 + 0.5) * 256.0) * 0.1 * uZ;
   if (g != aGrid) h -= aTile.z * 0.03;   // 치마: 세밀도가 다른 이웃과의 틈을 아래로 늘린 벽으로 가린다
-  vec2 uv = g / 64.0;
+  vec2 uv = g / uCells;
   vUV = vec3(uv, aTile.w); vSize = aTile.z;
   gl_Position = uMVP * vec4(aTile.x + uv.x * aTile.z, aTile.y - uv.y * aTile.z, h, 1.0);
 }`;
@@ -143,24 +146,28 @@ function compile(gl, VS, FS) {
 
 function setup(gl) {
   const prog = compile(gl, VS, FS);
-  const vao = gl.createVertexArray();
-  gl.bindVertexArray(vao);
-  const G = GRID + 2;   // 치마 한 줄씩 포함한 67×67
-  const grid = new Float32Array(G * G * 2), idx = new Uint16Array((G - 1) ** 2 * 6);
-  for (let j = 0, k = 0; j < G; j++) for (let i = 0; i < G; i++) { grid[k++] = i - 1; grid[k++] = j - 1; }
-  for (let j = 0, k = 0; j < G - 1; j++) for (let i = 0; i < G - 1; i++) {
-    const a = j * G + i, b = a + 1, c = a + G, d = c + 1;
-    idx.set([a, c, b, b, c, d], k); k += 6;
-  }
-  gl.bindBuffer(gl.ARRAY_BUFFER, gl.createBuffer());
-  gl.bufferData(gl.ARRAY_BUFFER, grid, gl.STATIC_DRAW);
-  gl.enableVertexAttribArray(0); gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 0, 0);
-  gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, gl.createBuffer());
-  gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, idx, gl.STATIC_DRAW);
   const inst = gl.createBuffer();
-  gl.bindBuffer(gl.ARRAY_BUFFER, inst);
-  gl.enableVertexAttribArray(1); gl.vertexAttribPointer(1, 4, gl.FLOAT, false, 0, 0);
-  gl.vertexAttribDivisor(1, 1);
+  const mesh = cells => {   // 공유 격자: 64칸(65×65 정점) 기본, 느리면 32칸. 치마 한 줄씩 더한다
+    const vao = gl.createVertexArray(), G = cells + 3;
+    gl.bindVertexArray(vao);
+    const grid = new Float32Array(G * G * 2), idx = new Uint16Array((G - 1) ** 2 * 6);
+    for (let j = 0, k = 0; j < G; j++) for (let i = 0; i < G; i++) { grid[k++] = i - 1; grid[k++] = j - 1; }
+    for (let j = 0, k = 0; j < G - 1; j++) for (let i = 0; i < G - 1; i++) {
+      const a = j * G + i, b = a + 1, c = a + G, d = c + 1;
+      idx.set([a, c, b, b, c, d], k); k += 6;
+    }
+    gl.bindBuffer(gl.ARRAY_BUFFER, gl.createBuffer());
+    gl.bufferData(gl.ARRAY_BUFFER, grid, gl.STATIC_DRAW);
+    gl.enableVertexAttribArray(0); gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 0, 0);
+    gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, gl.createBuffer());
+    gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, idx, gl.STATIC_DRAW);
+    gl.bindBuffer(gl.ARRAY_BUFFER, inst);
+    gl.enableVertexAttribArray(1); gl.vertexAttribPointer(1, 4, gl.FLOAT, false, 0, 0);
+    gl.vertexAttribDivisor(1, 1);
+    return {vao, cells, count: idx.length};
+  };
+  const meshes = [mesh(GRID - 1), mesh((GRID - 1) / 2)];
+  const vao = meshes[0].vao;
 
   const aniso = gl.getExtension('EXT_texture_filter_anisotropic');
   const tex = (unit, w, ifmt, levels) => {
@@ -198,7 +205,8 @@ function setup(gl) {
   gl.bindVertexArray(pts.vao); attrs(pts.buf, [3, 4, 4], 11);
   Object.assign(pts, U(pts.prog, 'uMVP'));
   gl.bindVertexArray(null);
-  return {prog, vao, inst, route, pts, uMVP: gl.getUniformLocation(prog, 'uMVP'), uZ: gl.getUniformLocation(prog, 'uZ')};
+  return {prog, vao, meshes, inst, route, pts, uMVP: gl.getUniformLocation(prog, 'uMVP'), uZ: gl.getUniformLocation(prog, 'uZ'),
+    uCells: gl.getUniformLocation(prog, 'uCells')};
 }
 
 // --- 경로·후보 ---
@@ -363,7 +371,7 @@ function select(planes, eye) {
 
 function schedule(want) {
   for (const t of S.cache.values()) {   // 이번 프레임에 필요 없는 받기는 취소
-    if (t.state === 1 && !want.has(t)) { t.ctrl.abort(); t.ctrl = null; t.state = 0; S.inflight--; }
+    if (t.state === 1 && t.ctrl && !want.has(t)) { t.ctrl.abort(); t.ctrl = null; t.state = 0; S.inflight--; }
   }
   const queue = [...want].filter(([t]) => t.state === 0).sort((a, b) => b[1] - a[1]);
   for (const [t] of queue) {
@@ -395,28 +403,32 @@ async function load(t) {
       ? createImageBitmap(blob, {resizeWidth: 256 >> k, resizeHeight: 256 >> k, resizeQuality: 'medium'})
       : createImageBitmap(blob)));   // 축소본은 브라우저가 메인 스레드 밖에서 만든다
     if (S !== me || t.ctrl !== ctrl) { mips.forEach(b => b.close()); return; }
-    S.inflight--; t.ctrl = null;
-    const layer = freeLayer();
-    if (layer < 0) { t.state = 0; mips.forEach(b => b.close()); return; }
-    const {gl} = S;
-    t.h = elev ? new Uint16Array(elev) : new Uint16Array(N * N);   // 범위 밖(404)은 바다 0
-    if (er.ok) { t.lo = +er.headers.get('X-Elev-Min') / 10; t.hi = +er.headers.get('X-Elev-Max') / 10; }
-    else { t.lo = t.hi = 0; }
-    for (const k of t.kids || []) if (k.state === 0) { k.lo = t.lo; k.hi = t.hi; }   // 아직 모르는 자식은 부모 범위로 좁힌다
-    gl.activeTexture(gl.TEXTURE0);
-    gl.texSubImage3D(gl.TEXTURE_2D_ARRAY, 0, 0, 0, layer, N, N, 1, gl.RG, gl.UNSIGNED_BYTE, new Uint8Array(t.h.buffer));
-    gl.activeTexture(gl.TEXTURE1);
-    mips.forEach((b, k) => {
-      gl.texSubImage3D(gl.TEXTURE_2D_ARRAY, k, 0, 0, layer, 256 >> k, 256 >> k, 1, gl.RGBA, gl.UNSIGNED_BYTE, b);
-      b.close();
-    });
-    t.layer = layer; t.state = 2;
-    S.loaded++;
+    S.inflight--; t.ctrl = null;   // state는 1 그대로: 올리기 줄에서 기다린다
+    S.uploads.push({t, elev, mips, range: er.ok ? [+er.headers.get('X-Elev-Min') / 10, +er.headers.get('X-Elev-Max') / 10] : [0, 0]});
     render();
   } catch (e) {
     if (S === me && t.ctrl === ctrl) { t.ctrl = null; t.state = 0; S.inflight--; render(); }
     if (e.name !== 'AbortError') console.warn('타일 실패', t.key, e);
   }
+}
+
+function upload({t, elev, mips, range}) {   // draw() 앞머리에서 예산 안에서만 부른다
+  const layer = freeLayer();
+  if (layer < 0) { t.state = 0; mips.forEach(b => b.close()); return; }
+  const {gl} = S;
+  t.h = elev ? new Uint16Array(elev) : new Uint16Array(N * N);   // 범위 밖(404)은 바다 0
+  [t.lo, t.hi] = range;
+  for (const k of t.kids || []) if (k.state === 0) { k.lo = t.lo; k.hi = t.hi; }   // 아직 모르는 자식은 부모 범위로 좁힌다
+  gl.activeTexture(gl.TEXTURE0);
+  gl.texSubImage3D(gl.TEXTURE_2D_ARRAY, 0, 0, 0, layer, N, N, 1, gl.RG, gl.UNSIGNED_BYTE, new Uint8Array(t.h.buffer));
+  gl.activeTexture(gl.TEXTURE1);
+  mips.forEach((b, k) => {
+    gl.texSubImage3D(gl.TEXTURE_2D_ARRAY, k, 0, 0, layer, 256 >> k, 256 >> k, 1, gl.RGBA, gl.UNSIGNED_BYTE, b);
+    b.close();
+  });
+  t.layer = layer; t.state = 2;
+  S.loaded++;
+  emit('sourcedata', {tile: t.key});
 }
 
 function heightAt(x, y) {   // CPU에 둔 고도(m, 과장 전). 가장 세밀한 타일 값을 쓴다
@@ -445,30 +457,103 @@ function camera() {
   return {mvp: mul(perspective(FOV, asp, Math.max(c.dist * 0.02, 5), c.dist * 12), view), eye};
 }
 
-function draw() {
-  S.raf = 0; S.frame++;
+function draw(now) {
+  S.raf = 0;
+  const t0 = performance.now();   // 올리기: 지난 프레임에 쓴 층은 건드리지 않게 frame을 올리기 전에
+  for (let i = 0; S.uploads.length && (i === 0 || performance.now() - t0 < UPLOAD_MS); i++) upload(S.uploads.shift());
+  const t1 = performance.now();
+  S.frame++;
+  motion(now);
   const {gl, g, cam} = S;
   const {mvp, eye} = camera();
+  const t2 = performance.now();
   const {out, want} = select(frustum(mvp), eye);
   schedule(want);
+  const t3 = performance.now();
   const inst = new Float32Array(out.length * 4);
   out.forEach((t, i) => inst.set([t.west - cam.x, t.north - cam.y, t.size, t.layer], i * 4));   // 상대 좌표: f32 떨림 방지
+  gpuBegin();
   gl.viewport(0, 0, S.canvas.width, S.canvas.height);
   gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
   S.mvp = mvp;
+  const mesh = g.meshes[S.level >= 2 ? 1 : 0];
   gl.useProgram(g.prog);
-  gl.bindVertexArray(g.vao);
+  gl.bindVertexArray(mesh.vao);
   gl.uniformMatrix4fv(g.uMVP, false, mvp);
   gl.uniform1f(g.uZ, S.zScale);
+  gl.uniform1f(g.uCells, mesh.cells);
   gl.bindBuffer(gl.ARRAY_BUFFER, g.inst);
   gl.bufferData(gl.ARRAY_BUFFER, inst, gl.DYNAMIC_DRAW);
-  if (out.length) gl.drawElementsInstanced(gl.TRIANGLES, (GRID + 1) ** 2 * 6, gl.UNSIGNED_SHORT, 0, out.length);
+  if (out.length) gl.drawElementsInstanced(gl.TRIANGLES, mesh.count, gl.UNSIGNED_SHORT, 0, out.length);
+  const t4 = performance.now();
   drawOverlays();
+  gpuEnd();
+  const t5 = performance.now();
+  S.prof = {upload: t1 - t0, camera: t2 - t1, select: t3 - t2, terrain: t4 - t3, overlays: t5 - t4, cpu: t5 - t0, gpu: S.gpuMs};
   S.frames++;
+  pace(now, t5 - t0 + (S.gpuMs ?? 0));
+  if (S.uploads.length || S.anim || S.inertia) render();   // 남은 올리기·움직임은 다음 프레임에
+  emit('render');
   S.zs = out.reduce((a, t) => (a[t.z] = (a[t.z] || 0) + 1, a), {});
   if (!S.firstDone && out.length && !want.size && !S.inflight) {   // 고른 타일이 모두 도착한 첫 장면
     S.firstDone = true; performance.mark('m3d:first-frame'); S.resolveFirst?.();
   }
+  if (!S.raf && !want.size && !S.inflight && !S.uploads.length) emit('idle');
+}
+
+// 카메라 움직임: easeTo(측정용 회전)와 끌기 관성
+function motion(now) {
+  const a = S.anim;
+  if (a) {
+    const k = Math.min(1, (now - a.t0) / a.dur);
+    S.cam.az = a.from + (a.to - a.from) * a.ease(k);
+    if (k >= 1) { S.anim = null; emit('moveend'); }   // 같은 프레임의 render·idle보다 먼저 (MapLibre 순서)
+  }
+  const v = S.inertia;
+  if (v) {
+    const dt = Math.min(now - v.t, 50); v.t = now;
+    S.cam.x += v.vx * dt; S.cam.y += v.vy * dt;
+    const f = Math.exp(-dt / 250); v.vx *= f; v.vy *= f;
+    if (Math.hypot(v.vx, v.vy) * S.canvas.clientHeight / (2 * S.cam.dist * Math.tan(FOV / 2)) < 0.02) S.inertia = null;   // 0.02 화소/ms 미만이면 멈춤
+  }
+}
+
+// GPU 타이머(EXT_disjoint_timer_query_webgl2): 결과는 몇 프레임 뒤에 나오므로 가장 최근 값을 쓴다
+function gpuBegin() {
+  const {gl, tq} = S;
+  if (!tq) return;
+  for (const q of S.queries.splice(0)) {
+    if (gl.getQueryParameter(q, gl.QUERY_RESULT_AVAILABLE)) {
+      if (!gl.getParameter(tq.GPU_DISJOINT_EXT)) S.gpuMs = gl.getQueryParameter(q, gl.QUERY_RESULT) / 1e6;
+      gl.deleteQuery(q);
+    } else S.queries.push(q);
+  }
+  if (S.queries.length > 4) return;
+  S.q = gl.createQuery();
+  gl.beginQuery(tq.TIME_ELAPSED_EXT, S.q);
+}
+function gpuEnd() {
+  if (!S.q) return;
+  S.gl.endQuery(S.tq.TIME_ELAPSED_EXT);
+  S.queries.push(S.q); S.q = null;
+}
+
+// 자동 낮추기: 움직이는 동안(연달아 그린 프레임) 그리기 시간 중앙값이 SLOW_MS를 넘으면 배율 1, 그다음 격자 33×33
+function pace(now, cost) {
+  const gap = now - (S.lastDraw ?? -1e9); S.lastDraw = now;
+  if (gap > 250) { S.costs = []; return; }   // 멈췄다 다시 그린 첫 프레임은 세지 않는다
+  S.costs.push(cost);
+  if (S.costs.length < SLOW_N) return;
+  const med = [...S.costs].sort((x, y) => x - y)[SLOW_N >> 1];
+  S.costs = [];
+  if (med <= SLOW_MS || S.level >= 2) return;
+  S.level++;
+  console.info(`terrain: 그리기 시간 중앙값 ${med.toFixed(1)}ms → 낮추기 단계 ${S.level}`);
+  if (S.level === 1) S.fit();
+}
+
+function emit(type, e = {}) {
+  for (const f of [...(S?.ev[type] || [])]) f({type, ...e});
 }
 
 const render = () => { if (S && !S.raf) S.raf = requestAnimationFrame(draw); };
@@ -477,7 +562,8 @@ function bindInput(canvas) {
   let drag = null;
   canvas.addEventListener('contextmenu', e => e.preventDefault());
   canvas.addEventListener('pointerdown', e => {
-    drag = {x: e.clientX, y: e.clientY, sx: e.clientX, sy: e.clientY, rot: e.button === 2 || e.ctrlKey};
+    if (S) S.inertia = null;
+    drag = {x: e.clientX, y: e.clientY, sx: e.clientX, sy: e.clientY, rot: e.button === 2 || e.ctrlKey, vx: 0, vy: 0, t: performance.now()};
     canvas.setPointerCapture?.(e.pointerId);
   });
   canvas.addEventListener('pointermove', e => {
@@ -490,8 +576,10 @@ function bindInput(canvas) {
     } else {   // 화면 화소 → 지면 m (중심 기준 근사). 화면 오른쪽=(cos, -sin), 앞=(sin, cos)
       const m = 2 * cam.dist * Math.tan(FOV / 2) / canvas.clientHeight;
       const s = Math.sin(cam.az), co = Math.cos(cam.az);
-      cam.x += (-dx * co + dy * s) * m;
-      cam.y += (dx * s + dy * co) * m;
+      const mx = (-dx * co + dy * s) * m, my = (dx * s + dy * co) * m;
+      cam.x += mx; cam.y += my;
+      const t = performance.now(), dt = Math.max(t - drag.t, 1);   // 관성용 속도(m/ms), 최근 움직임에 무게
+      drag.vx = 0.7 * mx / dt + 0.3 * drag.vx; drag.vy = 0.7 * my / dt + 0.3 * drag.vy; drag.t = t;
     }
     render();
   });
@@ -499,6 +587,9 @@ function bindInput(canvas) {
     if (drag && !drag.rot && e.type === 'pointerup' && Math.hypot(e.clientX - drag.sx, e.clientY - drag.sy) < 4) {
       const r = canvas.getBoundingClientRect();
       pick(e.clientX - r.left, e.clientY - r.top);
+    } else if (drag && !drag.rot && S && performance.now() - drag.t < 80 && Math.hypot(drag.vx, drag.vy) > 0) {
+      S.inertia = {vx: drag.vx, vy: drag.vy, t: performance.now()};   // 놓기 직전까지 움직였으면 미끄러진다
+      render();
     }
     drag = null;
   };
@@ -506,6 +597,7 @@ function bindInput(canvas) {
   canvas.addEventListener('wheel', e => {
     e.preventDefault();
     if (!S) return;
+    S.inertia = null;
     S.cam.dist = Math.min(3e6, Math.max(500, S.cam.dist * Math.exp(e.deltaY * 0.001)));
     render();
   }, {passive: false});
@@ -523,6 +615,8 @@ export async function enter({container, center, zoom, plan = null, markers = [],
   S = {canvas, gl, g: setup(gl), cache: new Map(), roots: [], free: Array.from({length: LAYERS}, (_, i) => LAYERS - 1 - i),
     markers, cursor: null, popup: null, pts: null, mvp: null, routeOrigin: null, routeBox: null,
     raf: 0, frame: 0, frames: 0, loaded: 0, inflight: 0, firstDone: false, last: null, zs: {},
+    uploads: [], anim: null, inertia: null, level: 0, costs: [], lastDraw: null, ev: {}, api: null,
+    tq: gl.getExtension('EXT_disjoint_timer_query_webgl2'), queries: [], q: null, gpuMs: null,
     exag: exaggeration, zScale: exaggeration / Math.cos(center[0] * Math.PI / 180),   // 메르카토르는 위도만큼 늘어난다
     cam: {x: cx, y: cy, az: 0, pitch: 55 * Math.PI / 180, dist: Math.max(dist, 2000)}};
   const [w, s, e, n] = BOUNDS, [x0, y0] = tileOf(...toMerc(n, w), ROOT_Z), [x1, y1] = tileOf(...toMerc(s, e), ROOT_Z);
@@ -533,8 +627,8 @@ export async function enter({container, center, zoom, plan = null, markers = [],
     Object.assign(S.cam, {x: (x0 + x1) / 2, y: (y0 + y1) / 2,
       dist: Math.max(x1 - x0, y1 - y0) / 2 / Math.tan(FOV / 2) * 1.2});
   }
-  const fit = () => {
-    const r = window.devicePixelRatio || 1;
+  const fit = S.fit = () => {
+    const r = S?.level >= 1 ? 1 : window.devicePixelRatio || 1;
     canvas.width = Math.max(1, Math.round(canvas.clientWidth * r));
     canvas.height = Math.max(1, Math.round(canvas.clientHeight * r));
     render();
@@ -551,6 +645,7 @@ export function exit() {
   const r = {center: toLatLng(cam.x, cam.y),
     zoom: Math.log2(2 * HALF / 256 / (cam.dist / 1.2 * 2 * Math.tan(FOV / 2) / canvas.clientHeight))};
   for (const t of S.cache.values()) t.ctrl?.abort();
+  for (const u of S.uploads) u.mips.forEach(b => b.close());
   closePopup();
   S.ro.disconnect();
   if (S.raf) cancelAnimationFrame(S.raf);
@@ -578,9 +673,26 @@ export function showCursor(lngLat) {   // 고도 그래프 위 마우스 위치 
   S.cursor = lngLat || null;
   render();
 }
-export const getMap = () => null;
+// 측정 도구(debug.js)가 MapLibre 지도처럼 다룰 수 있는 최소한의 겉면. zoom은 MapLibre 값(512px 타일 기준)
+const zoomOf = () => Math.log2(2 * HALF / 256 / (S.cam.dist / 1.2 * 2 * Math.tan(FOV / 2) / S.canvas.clientHeight)) - 1;
+export const getMap = () => S && (S.api ??= {
+  on(t, f) { (S.ev[t] ??= new Set()).add(f); return this; },
+  off(t, f) { S?.ev[t]?.delete(f); return this; },
+  once(t, f) { const g = e => { this.off(t, g); f(e); }; return this.on(t, g); },
+  getCanvas: () => S.canvas,
+  getPixelRatio: () => S.canvas.width / S.canvas.clientWidth,
+  getZoom: zoomOf,
+  getPitch: () => S.cam.pitch * 180 / Math.PI,
+  getBearing: () => S.cam.az * 180 / Math.PI,
+  jumpTo(o) { if (o.pitch != null) S.cam.pitch = o.pitch * Math.PI / 180; render(); return this; },
+  loaded: () => !S.raf && !S.inflight && !S.uploads.length && !S.anim && !S.last?.want,
+  easeTo({bearing = this.getBearing(), duration = 500, easing = k => k}) {
+    S.anim = {from: S.cam.az, to: bearing * Math.PI / 180, dur: duration, ease: easing, t0: performance.now()};
+    render(); return this;
+  },
+});
 // 디버그: 그린 타일 수, 건너뛴(컬링) 수, 확대 단계별 개수, 받는 중, 캐시
-export const stats = () => S && {frames: S.frames, routeVerts: S.g.route.n, points: S.pts?.length ?? 0, popup: !!S.popup, ...S.last, zs: S.zs, inflight: S.inflight, loaded: S.loaded,
+export const stats = () => S && {frames: S.frames, routeVerts: S.g.route.n, points: S.pts?.length ?? 0, popup: !!S.popup, level: S.level, prof: S.prof, uploads: S.uploads.length, ...S.last, zs: S.zs, inflight: S.inflight, loaded: S.loaded,
   gpuTiles: [...S.cache.values()].filter(t => t.state === 2).length, freeLayers: S.free.length, cam: {...S.cam}};
 // 디버그: 후보의 화면 좌표 (점검 스크립트가 클릭 위치로 쓴다)
 export const markerScreen = () => S?.pts?.filter(q => q.mk).map(q => project(q.pos)) ?? [];
