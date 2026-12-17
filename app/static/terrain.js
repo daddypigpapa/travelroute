@@ -18,36 +18,40 @@ const SKY = [0xaa / 255, 0xd3 / 255, 0xdf / 255];
 let RANGES = null;
 const rangesReady = fetch('/dem16/ranges').then(r => r.ok ? r.json() : [])
   .then(a => { RANGES = new Map(a.map(([z, x, y, lo, hi]) => [`${z}/${x}/${y}`, [lo / 10, hi / 10]])); }, () => {});
-const H_UNKNOWN = [0, 2000];                       // 아직 모르는 뿌리의 고도 범위(m). 자식은 부모 범위를 물려받는다
+const H_UNKNOWN = [0, 2000];
+const ZERO_LAYER = 0;   // 고도 텍스처의 0번 층은 쓰지 않고 0으로 둔다(고도 자료 없는 바다·나라 밖)                       // 아직 모르는 뿌리의 고도 범위(m). 자식은 부모 범위를 물려받는다
 
 const VS = `#version 300 es
 precision highp float; precision highp int; precision highp sampler2DArray;
 layout(location=0) in vec2 aGrid;   // -1..칸수+1. 가장자리 바깥 한 줄은 치마
-layout(location=1) in vec4 aTile;   // 서쪽 x, 북쪽 y (카메라 중심 기준 m), 한 변(m), 층
+layout(location=1) in vec4 aTile;   // 서쪽 x, 북쪽 y (카메라 중심 기준 m), 한 변(m), 바탕 층
+layout(location=2) in vec4 aElev;   // 고도 층, 고도 타일 안에서 이 타일의 시작 u·v, 비율(1, 1/2, 1/4)
 uniform mat4 uMVP; uniform float uZ, uCells; uniform sampler2DArray uElev;
-out vec3 vUV; out float vSize;
+out vec3 vUV; out float vSize; flat out vec4 vElev;
 void main() {
   vec2 g = clamp(aGrid, 0.0, uCells);
-  vec4 e = texelFetch(uElev, ivec3(ivec2(g) * (256 / int(uCells)), int(aTile.w)), 0);
+  vec2 ue = aElev.yz + g / uCells * aElev.w;   // 고도 타일 안 위치(0~1)
+  vec4 e = texelFetch(uElev, ivec3(ivec2(floor(ue * 256.0 + 0.5)), int(aElev.x)), 0);
   float h = (floor(e.r * 255.0 + 0.5) + floor(e.g * 255.0 + 0.5) * 256.0) * 0.1 * uZ;
   if (g != aGrid) h -= aTile.z * 0.03;   // 치마: 세밀도가 다른 이웃과의 틈을 아래로 늘린 벽으로 가린다
   vec2 uv = g / uCells;
-  vUV = vec3(uv, aTile.w); vSize = aTile.z;
+  vUV = vec3(uv, aTile.w); vSize = aTile.z; vElev = aElev;
   gl_Position = uMVP * vec4(aTile.x + uv.x * aTile.z, aTile.y - uv.y * aTile.z, h, 1.0);
 }`;
 
 const FS = `#version 300 es
 precision highp float; precision highp sampler2DArray;
 uniform sampler2DArray uElev, uBase; uniform float uZ;
-in vec3 vUV; in float vSize; out vec4 o;
-float H(vec2 uv) {   // RG8 두 바이트를 따로 선형 보간해도 합친 값의 보간과 같다
-  vec4 e = texture(uElev, vec3((uv * 256.0 + 0.5) / 257.0, vUV.z));
+in vec3 vUV; in float vSize; flat in vec4 vElev; out vec4 o;
+float H(vec2 ue) {   // 고도 타일 안 위치. RG8 두 바이트를 따로 선형 보간해도 합친 값의 보간과 같다
+  vec4 e = texture(uElev, vec3((ue * 256.0 + 0.5) / 257.0, vElev.x));
   return (e.r * 255.0 + e.g * 65280.0) * 0.1;
 }
 void main() {
-  float d = 1.0 / 256.0, s = uZ / (2.0 * vSize * d);
-  float hx = H(vUV.xy + vec2(d, 0.0)) - H(vUV.xy - vec2(d, 0.0));
-  float hy = H(vUV.xy + vec2(0.0, d)) - H(vUV.xy - vec2(0.0, d));
+  vec2 ue = vElev.yz + vUV.xy * vElev.w;
+  float d = 1.0 / 256.0, s = uZ * vElev.w / (2.0 * vSize * d);   // 고도 화소 한 칸 = 고도 타일 한 변 / 256
+  float hx = H(ue + vec2(d, 0.0)) - H(ue - vec2(d, 0.0));
+  float hy = H(ue + vec2(0.0, d)) - H(ue - vec2(0.0, d));
   vec3 n = normalize(vec3(-hx * s, hy * s, 1.0));                 // uv.y는 남쪽으로 커진다
   float l = max(dot(n, normalize(vec3(-1.0, 1.0, 1.4))), 0.0);   // 북서쪽 45° 빛
   o = vec4(texture(uBase, vUV).rgb * (0.45 + 0.75 * l), 1.0);
@@ -167,8 +171,10 @@ function setup(gl) {
     gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, gl.createBuffer());
     gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, idx, gl.STATIC_DRAW);
     gl.bindBuffer(gl.ARRAY_BUFFER, inst);
-    gl.enableVertexAttribArray(1); gl.vertexAttribPointer(1, 4, gl.FLOAT, false, 0, 0);
+    gl.enableVertexAttribArray(1); gl.vertexAttribPointer(1, 4, gl.FLOAT, false, 32, 0);
     gl.vertexAttribDivisor(1, 1);
+    gl.enableVertexAttribArray(2); gl.vertexAttribPointer(2, 4, gl.FLOAT, false, 32, 16);
+    gl.vertexAttribDivisor(2, 1);
     return {vao, cells, count: idx.length};
   };
   const meshes = [mesh(GRID - 1), mesh((GRID - 1) / 2)];
@@ -341,6 +347,21 @@ function tile(z, x, y, parent) {
   }
   return t;
 }
+// 고도는 바탕보다 두 단계 거친 타일에서 가져온다(MapLibre 지형과 같은 차이: 한반도 전체에서 바탕 z8·고도 z6).
+// 바탕은 z11에서 멈추므로(MapLibre는 z13까지) 가장 세밀한 z11은 고도도 z11을 쓴다. 한 고도 타일을 여러 바탕 타일이 함께 쓴다
+const demZ = z => z >= MAX_Z ? MAX_Z : Math.max(5, z - 2);
+function elevOf(t) {
+  if (t.e) return t.e;
+  const z = demZ(t.z), dz = t.z - z, x = t.x >> dz, y = t.y >> dz, key = `${z}/${x}/${y}`;
+  let e = S.elev.get(key);
+  if (!e) {
+    e = {key, z, x, y, elev: true, state: 0, layer: -1, h: null, ctrl: null, used: 0};
+    if (!hasDem(e)) Object.assign(e, {state: 2, layer: ZERO_LAYER});   // 자료 없는 곳은 0으로 둔 층(바다)
+    S.elev.set(key, e);
+  }
+  return t.e = e;
+}
+const ready = t => t.state === 2 && elevOf(t).state === 2;
 const kids = t => t.kids ??= [0, 1, 2, 3].map(i => tile(t.z + 1, t.x * 2 + (i & 1), t.y * 2 + (i >> 1), t));
 
 function box(t) {   // 카메라 중심 기준 상자. 치마만큼 아래로 넓힌다
@@ -369,20 +390,25 @@ function select(planes, eye) {
     const visit = (t, mask) => {
       const b = box(t), m = cull(planes, b, mask);
       if (m < 0) { culled++; return []; }
-      t.used = S.frame;
+      t.used = S.frame; elevOf(t).used = S.frame;
       if (t.z >= MAX_Z || screenErr(t, b, eye) <= thr) {   // 잎
         leaves++;
-        if (t.state === 2) return [t];
-        need++; want.set(t, 100 - t.z);
+        if (ready(t)) return [t];
+        need++; ask(t, 100 - t.z);
         return null;
       }
       const parts = kids(t).map(k => visit(k, m));
       if (parts.every(p => p)) return parts.flat();
-      return t.state === 2 ? [t] : null;   // 자식 영역 중 하나라도 비면 이 타일로 대신
+      return ready(t) ? [t] : null;   // 자식 영역 중 하나라도 비면 이 타일로 대신
+    };
+    const ask = (t, pri) => {   // 바탕과 그 고도 타일을 함께 요청. 같은 고도 타일은 가장 높은 우선순위로
+      if (t.state !== 2) want.set(t, pri);
+      const e = t.e;
+      if (e.state !== 2 && !(want.get(e) >= pri)) want.set(e, pri);
     };
     for (const r of S.roots) {
       const p = visit(r, 63);
-      if (r.state !== 2 && r.used === S.frame) want.set(r, 0);
+      if (r.used === S.frame && !ready(r)) ask(r, 0);
       if (p) out.push(...p);
     }
     if (leaves <= MAX_DRAW) break;
@@ -393,20 +419,22 @@ function select(planes, eye) {
 }
 
 function schedule(want) {
-  for (const t of S.cache.values()) {   // 이번 프레임에 필요 없는 받기는 취소
+  for (const c of [S.cache, S.elev]) for (const t of c.values()) {   // 이번 프레임에 필요 없는 받기는 취소
     if (t.state === 1 && t.ctrl && !want.has(t)) { t.ctrl.abort(); t.ctrl = null; t.state = 0; S.inflight--; }
   }
   const queue = [...want].filter(([t]) => t.state === 0).sort((a, b) => b[1] - a[1]);
   for (const [t] of queue) {
     if (S.inflight >= MAX_INFLIGHT) break;
-    load(t);
+    t.elev ? loadElev(t) : load(t);
   }
 }
 
-function freeLayer() {
-  if (S.free.length) return S.free.pop();
-  let old = null;   // 이번 프레임에 쓰지 않은 것 중 가장 오래 안 쓴 층
-  for (const t of S.cache.values()) if (t.state === 2 && t.used < S.frame && (!old || t.used < old.used)) old = t;
+function freeLayer(cache, free) {
+  if (free.length) return free.pop();
+  let old = null;   // 이번 프레임에 쓰지 않은 것 중 가장 오래 안 쓴 층 (0으로 둔 고도 층은 건드리지 않는다)
+  for (const t of cache.values()) {
+    if (t.state === 2 && t.layer !== ZERO_LAYER && t.used < S.frame && (!old || t.used < old.used)) old = t;
+  }
   if (!old) return -1;
   const l = old.layer;
   old.state = 0; old.layer = -1; old.h = null;
@@ -421,24 +449,29 @@ function hasDem(t) {
   return t.x >= x0 && t.x <= x1 && t.y >= y0 && t.y <= y1;
 }
 
-async function load(t) {
-  const me = S, ctrl = t.ctrl = new AbortController(), tl = S.firstDone ? null : S.tl, tr = performance.now();
-  t.state = 1; S.inflight++;
+function tlStart() {
+  const tl = S.firstDone ? null : S.tl, tr = performance.now();
   if (tl) { tl.req++; tl.firstReq ??= tr - tl.t0; tl.lastReq = tr - tl.t0; }
+  return [tl, tr];
+}
+function tlGot(tl, tr, tf) {
+  if (!tl) return;
+  const tg = performance.now(); tl.got++; tl.netMs += tf - tr; tl.decodeMs += tg - tf; tl.lastGot = tg - tl.t0;
+}
+
+async function load(t) {   // 바탕 지도 타일
+  const me = S, ctrl = t.ctrl = new AbortController(), [tl, tr] = tlStart();
+  t.state = 1; S.inflight++;
   try {
-    const [er, blob] = await Promise.all([
-      hasDem(t) ? fetch(`/dem16/${t.z}/${t.x}/${t.y}`, {signal: ctrl.signal}) : null,
-      fetch(`/tiles/${t.z}/${t.x}/${t.y}.png`, {signal: ctrl.signal}).then(r => r.blob()),
-    ]);
-    const elev = er?.ok ? await er.arrayBuffer() : null;
+    const blob = await fetch(`/tiles/${t.z}/${t.x}/${t.y}.png`, {signal: ctrl.signal}).then(r => r.blob());
     const tf = performance.now();
     const full = await createImageBitmap(blob);   // PNG 해독은 한 번만. 축소본은 해독한 그림에서 만든다(메인 스레드 밖)
     const mips = [full, ...await Promise.all(Array.from({length: MIPS - 1}, (_, k) =>
       createImageBitmap(full, {resizeWidth: 256 >> (k + 1), resizeHeight: 256 >> (k + 1), resizeQuality: 'medium'})))];
     if (S !== me || t.ctrl !== ctrl) { mips.forEach(b => b.close()); return; }
     S.inflight--; t.ctrl = null;   // state는 1 그대로: 올리기 줄에서 기다린다
-    if (tl) { const tg = performance.now(); tl.got++; tl.netMs += tf - tr; tl.decodeMs += tg - tf; tl.lastGot = tg - tl.t0; }
-    S.uploads.push({t, elev, mips, range: er?.ok ? [+er.headers.get('X-Elev-Min') / 10, +er.headers.get('X-Elev-Max') / 10] : [0, 0]});
+    tlGot(tl, tr, tf);
+    S.uploads.push({t, mips});
     render();
   } catch (e) {
     if (S === me && t.ctrl === ctrl) { t.ctrl = null; t.state = 0; S.inflight--; render(); }
@@ -446,30 +479,51 @@ async function load(t) {
   }
 }
 
-function upload({t, elev, mips, range}) {   // draw() 앞머리에서 예산 안에서만 부른다
-  const layer = freeLayer();
-  if (layer < 0) { t.state = 0; mips.forEach(b => b.close()); return; }
-  const {gl} = S;
-  t.h = elev ? new Uint16Array(elev) : new Uint16Array(N * N);   // 범위 밖(404)은 바다 0
-  [t.lo, t.hi] = range;
-  for (const k of t.kids || []) if (k.state === 0 && !RANGES?.has(k.key)) { k.lo = t.lo; k.hi = t.hi; }   // 아직 모르는 자식은 부모 범위로 좁힌다
-  gl.activeTexture(gl.TEXTURE0);
-  gl.texSubImage3D(gl.TEXTURE_2D_ARRAY, 0, 0, 0, layer, N, N, 1, gl.RG, gl.UNSIGNED_BYTE, new Uint8Array(t.h.buffer));
-  gl.activeTexture(gl.TEXTURE1);
-  mips.forEach((b, k) => {
-    gl.texSubImage3D(gl.TEXTURE_2D_ARRAY, k, 0, 0, layer, 256 >> k, 256 >> k, 1, gl.RGBA, gl.UNSIGNED_BYTE, b);
-    b.close();
-  });
-  t.layer = layer; t.state = 2;
-  S.loaded++;
-  emit('sourcedata', {tile: t.key});
+async function loadElev(e) {   // 고도 타일(/dem16). 자료가 없는 곳은 elevOf에서 이미 0 층으로 정했다
+  const me = S, ctrl = e.ctrl = new AbortController(), [tl, tr] = tlStart();
+  e.state = 1; S.inflight++;
+  try {
+    const r = await fetch(`/dem16/${e.z}/${e.x}/${e.y}`, {signal: ctrl.signal});
+    const buf = r.ok ? await r.arrayBuffer() : null;
+    if (S !== me || e.ctrl !== ctrl) return;
+    S.inflight--; e.ctrl = null;
+    tlGot(tl, tr, performance.now());
+    S.uploads.push({e, buf});
+    render();
+  } catch (err) {
+    if (S === me && e.ctrl === ctrl) { e.ctrl = null; e.state = 0; S.inflight--; render(); }
+    if (err.name !== 'AbortError') console.warn('고도 타일 실패', e.key, err);
+  }
 }
 
-function heightAt(x, y) {   // CPU에 둔 고도(m, 과장 전). 가장 세밀한 타일 값을 쓴다
+function upload(u) {   // draw() 앞머리에서 예산 안에서만 부른다
+  const {gl} = S;
+  if (u.e) {
+    const e = u.e, layer = freeLayer(S.elev, S.efree);
+    if (layer < 0) { e.state = 0; return; }
+    e.h = u.buf ? new Uint16Array(u.buf) : new Uint16Array(N * N);   // 404는 바다 0
+    gl.activeTexture(gl.TEXTURE0);
+    gl.texSubImage3D(gl.TEXTURE_2D_ARRAY, 0, 0, 0, layer, N, N, 1, gl.RG, gl.UNSIGNED_BYTE, new Uint8Array(e.h.buffer));
+    e.layer = layer; e.state = 2;
+  } else {
+    const {t, mips} = u, layer = freeLayer(S.cache, S.free);
+    if (layer < 0) { t.state = 0; mips.forEach(b => b.close()); return; }
+    gl.activeTexture(gl.TEXTURE1);
+    mips.forEach((b, k) => {
+      gl.texSubImage3D(gl.TEXTURE_2D_ARRAY, k, 0, 0, layer, 256 >> k, 256 >> k, 1, gl.RGBA, gl.UNSIGNED_BYTE, b);
+      b.close();
+    });
+    t.layer = layer; t.state = 2;
+    S.loaded++;
+    emit('sourcedata', {tile: t.key});
+  }
+}
+
+function heightAt(x, y) {   // CPU에 둔 고도(m, 과장 전). 가장 세밀한 고도 타일 값을 쓴다
   let best = null;
-  for (const t of S.cache.values()) {
-    if (t.state !== 2 || (best && t.z <= best.z)) continue;
-    const u = (x - t.west) / t.size, v = (t.north - y) / t.size;
+  for (const t of S.elev.values()) {
+    if (t.state !== 2 || !t.h || (best && t.z <= best.z)) continue;
+    const size = tileSize(t.z), u = (x - (-HALF + t.x * size)) / size, v = (HALF - t.y * size - y) / size;
     if (u >= 0 && u < 1 && v >= 0 && v < 1) best = {z: t.z, h: t.h[Math.round(v * 256) * N + Math.round(u * 256)] * 0.1};
   }
   return best ? best.h : 0;
@@ -505,8 +559,11 @@ function draw(now) {
   const {out, want, need} = select(frustum(mvp), eye);
   schedule(want);
   const t3 = performance.now();
-  const inst = new Float32Array(out.length * 4);
-  out.forEach((t, i) => inst.set([t.west - cam.x, t.north - cam.y, t.size, t.layer], i * 4));   // 상대 좌표: f32 떨림 방지
+  const inst = new Float32Array(out.length * 8);
+  out.forEach((t, i) => {   // 상대 좌표: f32 떨림 방지
+    const e = t.e, dz = t.z - e.z, k = 1 / (1 << dz), m = (1 << dz) - 1;
+    inst.set([t.west - cam.x, t.north - cam.y, t.size, t.layer, e.layer, (t.x & m) * k, (t.y & m) * k, k], i * 8);
+  });
   gpuBegin();
   gl.viewport(0, 0, S.canvas.width, S.canvas.height);
   gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
@@ -662,6 +719,7 @@ export async function enter({container, center, zoom, plan = null, markers = [],
   const [cx, cy] = toMerc(center[0], center[1]);
   const dist = canvas.clientHeight * mpp(zoom) / 2 / Math.tan(FOV / 2) * 1.2;
   S = {canvas, gl, g: p.g, cache: new Map(), roots: [], free: Array.from({length: LAYERS}, (_, i) => LAYERS - 1 - i),
+    elev: new Map(), efree: Array.from({length: LAYERS - 1}, (_, i) => LAYERS - 1 - i),   // 고도 층 0은 늘 0(ZERO_LAYER)
     markers, cursor: null, popup: null, pts: null, mvp: null, routeOrigin: null, routeBox: null,
     tl: {t0: performance.now(), req: 0, got: 0, frames: 0, upMs: 0, netMs: 0, decodeMs: 0},   // 첫 장면 시간 구성(stats().tl)
     raf: 0, frame: 0, frames: 0, loaded: 0, inflight: 0, firstDone: false, last: null, zs: {},
@@ -693,8 +751,8 @@ export function exit() {
   const {cam, canvas, gl} = S;
   const r = {center: toLatLng(cam.x, cam.y),
     zoom: Math.log2(2 * HALF / 256 / (cam.dist / 1.2 * 2 * Math.tan(FOV / 2) / canvas.clientHeight))};
-  for (const t of S.cache.values()) t.ctrl?.abort();
-  for (const u of S.uploads) u.mips.forEach(b => b.close());
+  for (const c of [S.cache, S.elev]) for (const t of c.values()) t.ctrl?.abort();
+  for (const u of S.uploads) u.mips?.forEach(b => b.close());
   closePopup();
   S.ro.disconnect();
   if (S.raf) cancelAnimationFrame(S.raf);
@@ -742,7 +800,8 @@ export const getMap = () => S && (S.api ??= {
 });
 // 디버그: 그린 타일 수, 건너뛴(컬링) 수, 확대 단계별 개수, 받는 중, 캐시
 export const stats = () => S && {frames: S.frames, routeVerts: S.g.route.n, points: S.pts?.length ?? 0, popup: !!S.popup, level: S.level, prof: S.prof, tl: S.tl, uploads: S.uploads.length, ...S.last, zs: S.zs, inflight: S.inflight, loaded: S.loaded,
-  gpuTiles: [...S.cache.values()].filter(t => t.state === 2).length, freeLayers: S.free.length, cam: {...S.cam}};
+  gpuTiles: [...S.cache.values()].filter(t => t.state === 2).length, freeLayers: S.free.length,
+  elevTiles: [...S.elev.values()].filter(e => e.state === 2 && e.layer !== ZERO_LAYER).length, cam: {...S.cam}};
 // 디버그: 후보의 화면 좌표 (점검 스크립트가 클릭 위치로 쓴다)
 export const markerScreen = () => S?.pts?.filter(q => q.mk).map(q => project(q.pos)) ?? [];
 // 디버그: 카메라를 바로 놓는다 (측정·점검용)
