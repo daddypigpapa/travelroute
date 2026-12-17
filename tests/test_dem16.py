@@ -109,3 +109,17 @@ def test_ranges_from_stored_tiles_only(env):
     assert r.json() == [[z, x, y, 0, 5550]]
     assert len(calls) == n                                    # 범위 계산은 외부에 묻지 않는다
     assert c.get("/dem16/ranges").json() == [[z, x, y, 0, 5550]]   # 두 번째는 표에서
+
+
+def test_despike_removes_lakeside_ringing_keeps_islands_and_peaks():
+    import numpy as np
+    from app import dem
+    m = np.full((40, 40), 10.0)
+    m[10:14, 10:14] = -300          # 땅 사이 작은 호수 (원본이 물가에서 출렁인다)
+    m[12, 14], m[11, 15] = 854, 600   # 물가 첨탑
+    m[30, 30] = 1500                # 물 없는 곳의 높은 봉우리는 그대로
+    out = dem.despike(m)
+    assert out[12, 14] < 60 and out[11, 15] < 60 and out[30, 30] == 1500
+    sea = np.full((40, 40), -1500.0)
+    sea[18:21, 18:21] = 300; sea[19, 19] = 900   # 깊은 바다 한가운데 작은 섬(울릉도의 z5)
+    assert dem.despike(sea)[19, 19] == 900

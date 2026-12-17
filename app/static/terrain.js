@@ -23,6 +23,8 @@ let RANGES = null;
 const rangesReady = fetch('/dem16/ranges').then(r => r.ok ? r.json() : [])
   .then(a => { RANGES = new Map(a.map(([z, x, y, lo, hi]) => [`${z}/${x}/${y}`, [lo / 10, hi / 10]])); }, () => {});
 const H_UNKNOWN = [0, 2000];
+// 고도 타일은 브라우저가 1년 동안 캐시한다. 서버의 고도 값이 바뀌면 올려서 새로 받게 한다(2: 물가 첨탑 걸러냄)
+const DEM_V = 2;
 const ZERO_LAYER = 0;   // 고도 텍스처의 0번 층은 쓰지 않고 0으로 둔다(고도 자료 없는 바다·나라 밖)                       // 아직 모르는 뿌리의 고도 범위(m). 자식은 부모 범위를 물려받는다
 
 const VS = `#version 300 es
@@ -488,7 +490,7 @@ async function loadElev(e) {   // 고도 타일(/dem16). 자료가 없는 곳은
   const me = S, ctrl = e.ctrl = new AbortController(), [tl, tr] = tlStart();
   e.state = 1; S.inflight++;
   try {
-    const r = await fetch(`/dem16/${e.z}/${e.x}/${e.y}`, {signal: ctrl.signal});
+    const r = await fetch(`/dem16/${e.z}/${e.x}/${e.y}?v=${DEM_V}`, {signal: ctrl.signal});
     const buf = r.ok ? await r.arrayBuffer() : null;
     if (S !== me || e.ctrl !== ctrl) return;
     S.inflight--; e.ctrl = null;
@@ -524,30 +526,79 @@ function upload(u) {   // draw() 앞머리에서 예산 안에서만 부른다
   }
 }
 
-function heightAt(x, y) {   // CPU에 둔 고도(m, 과장 전). 가장 세밀한 고도 타일 값을 쓴다
+// CPU에 둔 고도(m, 과장 전), 쌍선형. minPix(m): 화소가 이보다 작은(세밀한) 고도 타일은 피한다.
+// 카메라 중심 높이는 넓게 본 고도를 써야 작은 언덕·골짜기마다 화면이 출렁이지 않는다
+function heightAt(x, y, minPix = 0) {
   let best = null;
   for (const t of S.elev.values()) {
-    if (t.state !== 2 || !t.h || (best && t.z <= best.z)) continue;
+    if (t.state !== 2 || !t.h) continue;
     const size = tileSize(t.z), u = (x - (-HALF + t.x * size)) / size, v = (HALF - t.y * size - y) / size;
-    if (u >= 0 && u < 1 && v >= 0 && v < 1) best = {z: t.z, h: t.h[Math.round(v * 256) * N + Math.round(u * 256)] * 0.1};
+    if (!(u >= 0 && u < 1 && v >= 0 && v < 1)) continue;
+    const ok = size / 256 >= minPix;   // 충분히 거친 타일 중 가장 세밀한 것, 없으면 가장 거친 것
+    if (best && (best.ok ? !ok || t.z <= best.z : !ok && t.z >= best.z)) continue;
+    best = {t, u, v, ok, z: t.z};
   }
-  return best ? best.h : 0;
+  if (!best) return 0;
+  const {t, u, v} = best, fx = u * 256, fy = v * 256, i = Math.floor(fx), j = Math.floor(fy), a = fx - i, b = fy - j;
+  const H = (p, q) => t.h[q * N + p];
+  return ((H(i, j) * (1 - a) + H(i + 1, j) * a) * (1 - b) + (H(i, j + 1) * (1 - a) + H(i + 1, j + 1) * a) * b) * 0.1;
+}
+
+// 카메라가 도는 중심의 높이(gz)와 기울기 상한(lim)은 목표값으로 천천히 다가간다(약 0.4초).
+// 바로 따라가면 이동할 때마다 화면 전체가 지형 높이만큼 위아래로 튀고, 세밀한 고도 타일이 올라올 때도 튄다
+const SETTLE_MS = 400;
+function settle(now) {
+  const c = S.cam, k = S.zScale, gzT = heightAt(c.x, c.y, c.dist / 60) * k;   // 화면 높이의 약 1/40 크기 화소: 산줄기 하나하나는 따라가지 않는다
+  let lim = MAX_PITCH;   // 눈이 땅에서 50m(과장 반영) 안쪽이면 이 프레임의 기울기를 줄인다(사용자 기울기는 그대로 둔다)
+  for (let p = Math.min(c.pitch, MAX_PITCH); p > 0; p -= 0.02) {
+    const h = c.dist * Math.sin(p), ex = c.x - Math.sin(c.az) * h, ey = c.y - Math.cos(c.az) * h;
+    if (gzT + c.dist * Math.cos(p) >= (heightAt(ex, ey, c.dist / 400) + 50) * k) break;
+    lim = Math.max(0, p - 0.02);
+  }
+  const v = S.view;
+  if (!v) { S.view = {gz: gzT, lim, t: now, busy: false}; return; }
+  const f = 1 - Math.exp(-Math.min(now - v.t, 50) / SETTLE_MS);
+  v.t = now; v.gz += (gzT - v.gz) * f; v.lim += (lim - v.lim) * f;
+  v.busy = Math.abs(gzT - v.gz) > 0.5 || Math.abs(lim - v.lim) > 0.002;
+}
+
+const norm = a => { const l = Math.hypot(...a); return a.map(v => v / l); };
+const cross = (a, b) => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
+function basis() {   // 눈(카메라 중심 기준)과 방향 축
+  const c = S.cam, v = S.view, p = Math.min(c.pitch, v.lim), h = c.dist * Math.sin(p);
+  const e = [-Math.sin(c.az) * h, -Math.cos(c.az) * h, v.gz + c.dist * Math.cos(p)];
+  const up = [Math.sin(c.az), Math.cos(c.az), 0], f = norm([-e[0], -e[1], v.gz - e[2]]), r = norm(cross(f, up));
+  return {e, f, r, u: cross(r, f), up, gz: v.gz};
+}
+// 캔버스 CSS 화소 → 카메라 중심 기준 지면(높이 gz 평면) 좌표. 수평선 근처·위면 null
+function ground(b, cx, cy) {
+  const W = S.canvas.clientWidth, H = S.canvas.clientHeight, tn = Math.tan(FOV / 2);
+  const nx = (cx / W * 2 - 1) * tn * W / H, ny = (1 - cy / H * 2) * tn;
+  const d = [0, 1, 2].map(i => b.f[i] + b.r[i] * nx + b.u[i] * ny);
+  if (d[2] > -0.03 * Math.hypot(...d)) return null;
+  const t = (b.gz - b.e[2]) / d[2];
+  return [b.e[0] + d[0] * t, b.e[1] + d[1] * t];
+}
+// 잡은 지점이 커서를 따라가게 카메라를 옮긴다(MapLibre와 같은 끌기). 수평선 근처면 화면 중심 축척으로 어림
+function panBy(x0, y0, x1, y1) {
+  const c = S.cam, b = basis(), g0 = ground(b, x0, y0), g1 = ground(b, x1, y1);
+  let mx, my;
+  if (g0 && g1) { mx = g0[0] - g1[0]; my = g0[1] - g1[1]; }
+  else {
+    const m = 2 * c.dist * Math.tan(FOV / 2) / S.canvas.clientHeight, s = Math.sin(c.az), co = Math.cos(c.az);
+    const dx = x1 - x0, dy = y1 - y0; mx = (-dx * co + dy * s) * m; my = (dx * s + dy * co) * m;
+  }
+  const l = Math.hypot(mx, my), cap = c.dist * 2;   // 먼 곳을 잡았을 때 한 번에 너무 멀리 가지 않게
+  if (l > cap) { mx *= cap / l; my *= cap / l; }
+  c.x += mx; c.y += my;
+  return [mx, my];
 }
 
 function camera() {
-  const c = S.cam, k = S.zScale;
-  const gz = heightAt(c.x, c.y) * k;
-  for (let i = 0; i < 40; i++) {   // 눈이 땅에서 50m(과장 반영) 안쪽이면 기울기를 줄인다
-    const h = c.dist * Math.sin(c.pitch);
-    const ex = c.x - Math.sin(c.az) * h, ey = c.y - Math.cos(c.az) * h;
-    if (gz + c.dist * Math.cos(c.pitch) >= (heightAt(ex, ey) + 50) * k || c.pitch <= 0) break;
-    c.pitch = Math.max(0, c.pitch - 0.02);
-  }
-  const h = c.dist * Math.sin(c.pitch);
-  const eye = [-Math.sin(c.az) * h, -Math.cos(c.az) * h, gz + c.dist * Math.cos(c.pitch)];
-  const view = lookAt(eye, [0, 0, gz], [Math.sin(c.az), Math.cos(c.az), 0]);
+  const c = S.cam, b = S.basis = basis();
+  const view = lookAt(b.e, [0, 0, b.gz], b.up);
   const asp = S.canvas.width / S.canvas.height;
-  return {mvp: mul(perspective(FOV, asp, Math.max(c.dist * 0.02, 5), c.dist * 12), view), eye};
+  return {mvp: mul(perspective(FOV, asp, Math.max(c.dist * 0.02, 5), c.dist * 12), view), eye: b.e};
 }
 
 function draw(now) {
@@ -589,7 +640,7 @@ function draw(now) {
   S.prof = {upload: t1 - t0, camera: t2 - t1, select: t3 - t2, terrain: t4 - t3, overlays: t5 - t4, cpu: t5 - t0, gpu: S.gpuMs};
   S.frames++;
   pace(now, t5 - t0 + (S.gpuMs ?? 0));
-  if (S.uploads.length || S.anim || S.inertia || S.zoom) render();   // 남은 올리기·움직임은 다음 프레임에
+  if (S.uploads.length || S.anim || S.inertia || S.zoom || S.view.busy) render();   // 남은 올리기·움직임은 다음 프레임에
   emit('render');
   S.zs = out.reduce((a, t) => (a[t.z] = (a[t.z] || 0) + 1, a), {});
   if (!S.firstDone && out.length && !need) {   // 필요한 세밀도의 타일(잎)이 모두 GPU에 올라간 첫 장면
@@ -600,6 +651,7 @@ function draw(now) {
 
 // 카메라 움직임: easeTo(측정용 회전)와 끌기 관성
 function motion(now) {
+  settle(now);
   const a = S.anim;
   if (a) {
     const k = Math.min(1, (now - a.t0) / a.dur);
@@ -609,11 +661,12 @@ function motion(now) {
   const z = S.zoom;   // 휠 확대·축소: 목표 거리로 지수적으로 다가가며, 커서 아래 지점이 제자리에 있게 중심을 옮긴다
   if (z) {
     const c = S.cam, t = performance.now(), dt = Math.min(t - z.t, 50); z.t = t;
-    const d = c.dist + (z.target - c.dist) * (1 - Math.exp(-dt / 70)), f = d / c.dist;
-    const m = 2 * c.dist * Math.tan(FOV / 2) / S.canvas.clientHeight, s = Math.sin(c.az), co = Math.cos(c.az);
-    c.x += (1 - f) * (z.px * co - z.py * s) * m;   // 화면 오른쪽=(cos, -sin), 위쪽=앞=(sin, cos). 끌기와 같은 근사
-    c.y += (1 - f) * (-z.px * s - z.py * co) * m;
+    const d = c.dist + (z.target - c.dist) * (1 - Math.exp(-dt / 70));
+    const W = S.canvas.clientWidth, H = S.canvas.clientHeight, cx = z.px + W / 2, cy = z.py + H / 2;
+    const g0 = ground(basis(), cx, cy);
     c.dist = d;
+    const g1 = g0 && ground(basis(), cx, cy);
+    if (g1) { c.x += g0[0] - g1[0]; c.y += g0[1] - g1[1]; }   // 커서 아래 지면 지점이 제자리에 있게
     if (Math.abs(z.target - d) / d < 0.002) { c.dist = z.target; S.zoom = null; }
   }
   const v = S.inertia;
@@ -680,11 +733,9 @@ function bindInput(canvas) {
     if (drag.rot) {
       cam.az += dx * 0.005;
       cam.pitch = Math.min(MAX_PITCH, Math.max(0, cam.pitch - dy * 0.005));
-    } else {   // 화면 화소 → 지면 m (중심 기준 근사). 화면 오른쪽=(cos, -sin), 앞=(sin, cos)
-      const m = 2 * cam.dist * Math.tan(FOV / 2) / canvas.clientHeight;
-      const s = Math.sin(cam.az), co = Math.cos(cam.az);
-      const mx = (-dx * co + dy * s) * m, my = (dx * s + dy * co) * m;
-      cam.x += mx; cam.y += my;
+    } else if (S.view) {   // 잡은 지면 지점이 커서를 따라간다
+      const r = canvas.getBoundingClientRect();
+      const [mx, my] = panBy(e.clientX - dx - r.left, e.clientY - dy - r.top, e.clientX - r.left, e.clientY - r.top);
       const t = performance.now(), dt = Math.max(t - drag.t, 1);   // 관성용 속도(m/ms), 최근 움직임에 무게
       drag.vx = 0.7 * mx / dt + 0.3 * drag.vx; drag.vy = 0.7 * my / dt + 0.3 * drag.vy; drag.t = t;
     }
@@ -743,7 +794,7 @@ export async function enter({container, center, zoom, plan = null, markers = [],
     uploads: [], anim: null, inertia: null, level: 0, costs: [], lastDraw: null, ev: {}, api: null,
     tq: gl.getExtension('EXT_disjoint_timer_query_webgl2'), queries: [], q: null, gpuMs: null,
     exag: exaggeration, zScale: exaggeration / Math.cos(center[0] * Math.PI / 180),   // 메르카토르는 위도만큼 늘어난다
-    cam: {x: cx, y: cy, az: 0, pitch: 55 * Math.PI / 180, dist: Math.max(dist, 2000)}, zoom: null};
+    cam: {x: cx, y: cy, az: 0, pitch: 55 * Math.PI / 180, dist: Math.max(dist, 2000)}, zoom: null, view: null, basis: null};
   const [w, s, e, n] = BOUNDS, [x0, y0] = tileOf(...toMerc(n, w), ROOT_Z), [x1, y1] = tileOf(...toMerc(s, e), ROOT_Z);
   for (let y = y0; y <= y1; y++) for (let x = x0; x <= x1; x++) S.roots.push(tile(ROOT_Z, x, y, null));
   buildRoute(plan);
@@ -818,8 +869,24 @@ export const getMap = () => S && (S.api ??= {
 // 디버그: 그린 타일 수, 건너뛴(컬링) 수, 확대 단계별 개수, 받는 중, 캐시
 export const stats = () => S && {frames: S.frames, routeVerts: S.g.route.n, points: S.pts?.length ?? 0, popup: !!S.popup, level: S.level, prof: S.prof, tl: S.tl, uploads: S.uploads.length, ...S.last, zs: S.zs, inflight: S.inflight, loaded: S.loaded,
   gpuTiles: [...S.cache.values()].filter(t => t.state === 2).length, freeLayers: S.free.length,
-  elevTiles: [...S.elev.values()].filter(e => e.state === 2 && e.layer !== ZERO_LAYER).length, cam: {...S.cam}};
+  elevTiles: [...S.elev.values()].filter(e => e.state === 2 && e.layer !== ZERO_LAYER).length, cam: {...S.cam},
+  gz: S.view?.gz, pitchLim: S.view?.lim};
 // 디버그: 후보의 화면 좌표 (점검 스크립트가 클릭 위치로 쓴다)
 export const markerScreen = () => S?.pts?.filter(q => q.mk).map(q => project(q.pos)) ?? [];
 // 디버그: 카메라를 바로 놓는다 (측정·점검용)
 export function setCamera(o) { if (S) { Object.assign(S.cam, o); render(); } }
+// 디버그: 고도 타일별 층과 최고값(m). 같은 층을 두 타일이 쓰면 dup에 나온다
+export function elevInfo() {
+  if (!S) return null;
+  const list = [...S.elev.values()].filter(e => e.state === 2 && e.layer !== ZERO_LAYER)
+    .map(e => ({key: e.key, layer: e.layer, max: e.h ? Math.max(...e.h) / 10 : null}));
+  const seen = new Map(), dup = [];
+  for (const e of list) { if (seen.has(e.layer)) dup.push([seen.get(e.layer), e.key]); seen.set(e.layer, e.key); }
+  return {n: list.length, dup, top: list.sort((a, b) => b.max - a.max).slice(0, 5)};
+}
+// 디버그: 화면 CSS 화소 아래 지면의 위도·경도 (끌기 점검용). 수평선 위면 null
+export function groundAt(cx, cy) {
+  if (!S?.view) return null;
+  const g = ground(basis(), cx, cy);
+  return g && toLatLng(S.cam.x + g[0], S.cam.y + g[1]);
+}

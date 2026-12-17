@@ -9,6 +9,7 @@ from pathlib import Path
 from functools import lru_cache
 
 import numpy as np
+from numpy.lib.stride_tricks import sliding_window_view
 from fastapi import APIRouter, HTTPException
 from fastapi.responses import Response
 from PIL import Image
@@ -69,8 +70,22 @@ def get_png(z, x, y):
 def dem_tile(z: int, x: int, y: int):
     if z > MAX_Z or z < 0 or (z, x, y) not in _tileset(z):
         raise HTTPException(404, "타일 범위 밖")
-    return Response(get_png(z, x, y), media_type="image/png",
+    return Response(clean_png(z, x, y), media_type="image/png",
                     headers={"Cache-Control": "public, max-age=31536000, immutable"})
+
+
+def clean_png(z, x, y):
+    """A안(MapLibre raster-dem)용: 물가 첨탑을 걸러낸 값을 다시 terrarium PNG로."""
+    return _clean_png(str(DEM_DB), z, x, y)
+
+
+@lru_cache(maxsize=256)
+def _clean_png(db, z, x, y):
+    v = np.clip(_meters(z, x, y), -32768, 32767) + 32768
+    r = np.floor(v / 256); g = np.floor(v - r * 256); b = np.floor((v - r * 256 - g) * 256)
+    buf = io.BytesIO()
+    Image.fromarray(np.stack([r, g, b], -1).astype(np.uint8), "RGB").save(buf, "PNG")
+    return buf.getvalue()
 
 
 @lru_cache(maxsize=None)
@@ -85,9 +100,41 @@ def _tileset(z):
 N16 = 257
 
 
+def _terrarium(png):
+    a = np.asarray(Image.open(io.BytesIO(png)).convert("RGB"), dtype=np.float64)
+    return despike(a[..., 0] * 256 + a[..., 1] + a[..., 2] / 256 - 32768)
+
+
+# terrarium 원본은 호수·하구처럼 땅 사이의 물가에서 값이 출렁인다(예: 강릉 향호 옆 +854m·-610m,
+# 화천 저수지 옆 +7935m). 3D에서는 첨탑으로 보인다. 물(-20m 아래)이 7×7 안에 있고 그 창의 물이 절반
+# 미만(깊은 바다 한가운데 섬은 건드리지 않는다)인 화소가 주변 땅값의 30번째 백분위보다 50m 넘게 높으면 그 값으로
+# 낮춘다. 두 번 되풀이한다. 물가 화소만 계산하므로 빠르다
+SPIKE_R, SPIKE_Q, SPIKE_M, WATER_M = 3, 30, 50, -20
+
+
+def despike(m):
+    out = m.copy()
+    k = 2 * SPIKE_R + 1
+    for _ in range(2):
+        p = np.pad(out, SPIKE_R, mode="edge")
+        win = sliding_window_view(p, (k, k))
+        near = (win.min(axis=(-1, -2)) < WATER_M) & (out > SPIKE_M)
+        rr, cc = np.nonzero(near)
+        if not len(rr):
+            break
+        w = win[rr, cc].reshape(len(rr), -1)
+        land = w > 0
+        ok = (land.sum(-1) >= 3) & ((w < WATER_M).mean(-1) < 0.5)
+        ref = np.array([np.percentile(v[l], SPIKE_Q) if o else np.inf for v, l, o in zip(w, land, ok)])
+        bad = out[rr, cc] - ref > SPIKE_M
+        if not bad.any():
+            break
+        out[rr[bad], cc[bad]] = ref[bad]
+    return out
+
+
 def _meters(z, x, y):
-    a = np.asarray(Image.open(io.BytesIO(get_png(z, x, y))).convert("RGB"), dtype=np.float64)
-    return a[..., 0] * 256 + a[..., 1] + a[..., 2] / 256 - 32768
+    return _terrarium(get_png(z, x, y))
 
 
 def build16(z, x, y):
@@ -105,9 +152,9 @@ def build16(z, x, y):
 def get16(z, x, y):
     c = _connect()
     try:
-        c.execute("CREATE TABLE IF NOT EXISTS raw16 (z INTEGER, x INTEGER, y INTEGER, data BLOB NOT NULL, "
+        c.execute("CREATE TABLE IF NOT EXISTS raw16v2 (z INTEGER, x INTEGER, y INTEGER, data BLOB NOT NULL, "
                   "lo INTEGER NOT NULL, hi INTEGER NOT NULL, PRIMARY KEY (z, x, y)) WITHOUT ROWID")
-        row = c.execute("SELECT data, lo, hi FROM raw16 WHERE z=? AND x=? AND y=?", (z, x, y)).fetchone()
+        row = c.execute("SELECT data, lo, hi FROM raw16v2 WHERE z=? AND x=? AND y=?", (z, x, y)).fetchone()
         if row:
             return bytes(row[0]), row[1], row[2]
     finally:
@@ -115,7 +162,7 @@ def get16(z, x, y):
     data, lo, hi = build16(z, x, y)   # 원본 PNG 받기는 연결을 닫은 뒤에(get_png가 따로 연다)
     c = _connect()
     try:
-        c.execute("INSERT OR IGNORE INTO raw16 VALUES (?,?,?,?,?,?)", (z, x, y, data, lo, hi))
+        c.execute("INSERT OR IGNORE INTO raw16v2 VALUES (?,?,?,?,?,?)", (z, x, y, data, lo, hi))
         c.commit()
     finally:
         c.close()
@@ -133,17 +180,19 @@ def ranges():
     with _ranges_lock:
         c = _connect()
         try:
-            c.execute("CREATE TABLE IF NOT EXISTS ranges (z INTEGER, x INTEGER, y INTEGER, lo INTEGER NOT NULL, "
+            c.execute("DROP TABLE IF EXISTS raw16")    # 물가 출렁임을 걸러내기 전 값(v2로 바꿈)
+            c.execute("DROP TABLE IF EXISTS ranges")
+            c.execute("CREATE TABLE IF NOT EXISTS ranges2 (z INTEGER, x INTEGER, y INTEGER, lo INTEGER NOT NULL, "
                       "hi INTEGER NOT NULL, PRIMARY KEY (z, x, y)) WITHOUT ROWID")
-            todo = c.execute("SELECT t.z, t.x, t.y FROM tiles t LEFT JOIN ranges r "
+            todo = c.execute("SELECT t.z, t.x, t.y FROM tiles t LEFT JOIN ranges2 r "
                              "ON r.z = t.z AND r.x = t.x AND r.y = t.y WHERE r.z IS NULL").fetchall()
             for z, x, y in todo:
                 if not 5 <= z <= MAX_Z or (z, x, y) not in _tileset(z):
                     continue
                 v = np.clip(np.rint(_meters(z, x, y) * 10), 0, 65535)
-                c.execute("INSERT OR IGNORE INTO ranges VALUES (?,?,?,?,?)", (z, x, y, int(v.min()), int(v.max())))
+                c.execute("INSERT OR IGNORE INTO ranges2 VALUES (?,?,?,?,?)", (z, x, y, int(v.min()), int(v.max())))
             c.commit()
-            return c.execute("SELECT z, x, y, lo, hi FROM ranges ORDER BY z, x, y").fetchall()
+            return c.execute("SELECT z, x, y, lo, hi FROM ranges2 ORDER BY z, x, y").fetchall()
         finally:
             c.close()
 
@@ -167,8 +216,7 @@ def dem16_tile(z: int, x: int, y: int):
 
 @lru_cache(maxsize=64)
 def _decode(db, x, y):
-    a = np.asarray(Image.open(io.BytesIO(get_png(MAX_Z, x, y))).convert("RGB"), dtype=np.float64)
-    return a[..., 0] * 256 + a[..., 1] + a[..., 2] / 256 - 32768
+    return _terrarium(get_png(MAX_Z, x, y))
 
 
 def elevation_at(lng, lat):
