@@ -126,3 +126,65 @@ def test_static_vendor_served(client):
     r = client.get("/static/vendor/leaflet.js")
     assert r.status_code == 200 and "max-age" in r.headers["cache-control"]
     assert client.get("/static/neighbors.geojson").json()["type"] == "FeatureCollection"
+
+
+# --- 3D 통합(I1): /dem 연결, /tiles의 limited_get 전환, /api/plan의 profile ---
+from app import dem, elevation, net
+
+
+def _plan_client(monkeypatch, tmp_path):
+    shutil.copy(main.PRESETS / "기본.json", tmp_path / "기본.json")
+    monkeypatch.setattr(main, "PRESETS", tmp_path)
+    monkeypatch.setattr(providers, "geocode", lambda q: (128.6, 35.87, q))
+    monkeypatch.setattr(providers, "directions", lambda *a: fake_route())
+    monkeypatch.setattr(providers, "gas_stations", fake_gas)
+    monkeypatch.setattr(providers, "places", fake_places)
+    return TestClient(main.app)
+
+
+def test_plan_includes_profile(monkeypatch, tmp_path):
+    monkeypatch.setattr(dem, "elevation_at", lambda lng, lat: 123.456)
+    d = _plan_client(monkeypatch, tmp_path).post("/api/plan", json=BODY).json()
+    p = d["profile"]
+    assert p["step_m"] == 60 and "profile_error" not in d
+    assert len(p["dist_m"]) == len(p["elev_m"]) == len(p["path"]) > 2
+    assert max(b - a for a, b in zip(p["dist_m"], p["dist_m"][1:])) <= 60
+    assert p["elev_m"][0] == 123.5 and p["path"][0] == d["path"][0]
+
+
+def test_plan_succeeds_without_elevation(monkeypatch, tmp_path):
+    monkeypatch.setattr(dem, "DEM_DB", tmp_path / "dem.sqlite")   # 저장된 타일 없음 + 외부 차단
+    r = _plan_client(monkeypatch, tmp_path).post("/api/plan", json=BODY)
+    assert r.status_code == 200
+    d = r.json()
+    assert d["profile"] is None and "ConnectError" in d["profile_error"]
+    assert "http" not in d["profile_error"]
+
+
+def test_dem_route_mounted(monkeypatch, tmp_path):
+    monkeypatch.setattr(dem, "DEM_DB", tmp_path / "dem.sqlite")
+    monkeypatch.setattr(net, "limited_get", lambda url, **kw: httpx.Response(200, content=b"\x89PNG-dem"))
+    c = TestClient(main.app)
+    r = c.get("/dem/11/1752/811.png")
+    assert r.status_code == 200 and r.content == b"\x89PNG-dem"
+    assert r.headers["cache-control"] == "public, max-age=31536000, immutable"
+    assert c.get("/dem/12/0/0.png").status_code == 404
+    assert c.get("/dem/11/0/0.png").status_code == 404     # 한국 범위 밖
+
+
+def test_dem_fetch_failure_is_502(monkeypatch, tmp_path):
+    monkeypatch.setattr(dem, "DEM_DB", tmp_path / "dem.sqlite")
+    assert TestClient(main.app).get("/dem/11/1752/811.png").status_code == 502
+
+
+def test_tiles_go_through_limited_get(client, monkeypatch, tmp_path):
+    seen = []
+    monkeypatch.setattr(main, "TILE_DIR", tmp_path / "tiles")
+    monkeypatch.setattr(net, "limited_get", lambda url, **kw: seen.append(url) or httpx.Response(200, content=b"t"))
+    assert client.get("/tiles/7/109/49.png").content == b"t"
+    assert seen == ["https://tile.openstreetmap.org/7/109/49.png"]
+
+
+def test_maplibre_module_served_as_js(client):
+    r = client.get("/static/vendor/maplibre/maplibre-gl.mjs")
+    assert r.status_code == 200 and "javascript" in r.headers["content-type"]

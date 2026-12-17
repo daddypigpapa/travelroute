@@ -10,7 +10,13 @@
 <style>
   body { margin: 0; font: 14px/1.5 system-ui, sans-serif; display: flex; height: 100vh; }
   #side { width: 360px; overflow-y: auto; padding: 12px; box-sizing: border-box; border-right: 1px solid #ddd; }
-  #map { flex: 1; background: #aad3df; }
+  #main { flex: 1; display: flex; flex-direction: column; min-width: 0; }
+  #wrap { flex: 1; position: relative; }
+  #map, #map3d { position: absolute; inset: 0; background: #aad3df; }
+  #map3d { display: none; z-index: 1000; }
+  #ctl { position: absolute; top: 10px; right: 10px; z-index: 1001; display: flex; gap: 4px; }
+  #ctl button, #ctl select { width: auto; margin: 0; padding: 4px 10px; }
+  #profile { height: 120px; border-top: 1px solid #ddd; }
   .country { color: #8d7b93; font-size: 15px; white-space: nowrap; }
   fieldset { border: 1px solid #ddd; border-radius: 6px; margin: 0 0 10px; padding: 8px; }
   legend { font-weight: 600; }
@@ -57,7 +63,12 @@
   <button id="go">루트 검색</button>
   <div id="out"></div>
 </div>
-<div id="map"></div>
+<div id="main">
+  <div id="wrap"><div id="map"></div><div id="map3d"></div>
+    <div id="ctl"><button id="to3d">3D</button>
+      <select id="exag" title="고도 과장"><option>1.0</option><option selected>1.5</option><option>2.0</option></select></div></div>
+  <div id="profile"></div>
+</div>
 <script>
 // preferCanvas: 경로선(수천 점)·후보 마커를 SVG 대신 캔버스 한 장에 그려 이동·확대가 가볍다
 const map = L.map('map', {minZoom: 6, preferCanvas: true,
@@ -85,6 +96,7 @@ async function drawNeighbors() {
     L.marker(at, {interactive: false, icon: L.divIcon({className: 'country', html: name, iconSize: null})}).addTo(map);
 }
 drawNeighbors();
+window.map2d = map;
 const layer = L.layerGroup().addTo(map);
 let presets = {};
 const $ = id => document.getElementById(id);
@@ -125,9 +137,50 @@ $('save').onclick = async () => {
 
 const esc = s => String(s ?? '').replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'})[c]);
 const link = c => c.url ? `<a href="${esc(c.url)}" target="_blank">${esc(c.name)}</a>` : esc(c.name);
-function marker(c, color, text) {
-  L.circleMarker([c.lat, c.lng], {radius: 6, color}).bindPopup(text).addTo(layer);
+// 2D와 3D가 같은 후보 목록·팝업 내용을 쓴다 (주유 → 식사 → 숙소 순)
+window.planMarkers = d => !d ? [] : [
+  ...d.fuel.flatMap(f => f.candidates.map(c => ({lat: c.lat, lng: c.lng, color: '#dc2626', html: `${esc(c.name)} ${c.price}원`}))),
+  ...d.meals.flatMap(m => m.candidates.map(c => ({lat: c.lat, lng: c.lng, color: '#16a34a', html: link(c)}))),
+  ...d.lodging.flatMap(l => l.candidates.map(c => ({lat: c.lat, lng: c.lng, color: '#9333ea', html: link(c)})))];
+window.lastPlan = null;
+window.markers2d = [];
+// 그래프 위 마우스 위치를 2D·3D 지도에 표시
+window.cursor2d = L.circleMarker([0, 0], {radius: 6, color: '#111', fillColor: '#fff', fillOpacity: 1, interactive: false});
+let graph = null;
+function showProfile(d) {
+  const go = pf => { pf.render(d.profile ?? null); };
+  if (graph) return graph.then(go);
+  graph = import('/static/profile.js').then(pf => {
+    pf.mount($('profile'));
+    pf.onHover(i => {
+      const ll = i == null || !lastPlan?.profile ? null : lastPlan.profile.path[i];
+      if (ll) cursor2d.setLatLng([ll[1], ll[0]]).addTo(map); else cursor2d.remove();
+      app3d.m3d?.showCursor(ll);
+    });
+    return pf;
+  });
+  return graph.then(go);
 }
+// 3D: 버튼을 누를 때만 MapLibre를 받는다
+const app3d = window.app3d = {m3d: null, on: false,
+  async enter(o = {}) {
+    performance.mark('m3d:click');
+    app3d.m3d ??= await import('/static/map3d.js');
+    app3d.on = true; $('map3d').style.display = 'block'; $('to3d').textContent = '2D';
+    const c = map.getCenter(), plan = o.center ? null : lastPlan;
+    await app3d.m3d.enter({container: $('map3d'), center: o.center || [c.lat, c.lng], zoom: o.zoom ?? map.getZoom(),
+      plan, markers: planMarkers(plan), exaggeration: Number($('exag').value)});
+  },
+  exit() {
+    if (!app3d.on) return null;
+    const v = app3d.m3d.exit();
+    app3d.on = false; $('map3d').style.display = 'none'; $('to3d').textContent = '3D';
+    if (v) map.setView(v.center, v.zoom, {animate: false});
+    return v;
+  }};
+$('to3d').onclick = () => app3d.on ? app3d.exit() : app3d.enter();
+$('exag').onchange = () => app3d.m3d?.setExaggeration(Number($('exag').value));
+if (new URLSearchParams(location.search).get('debug') === '1') import('/static/debug.js');
 
 $('go').onclick = async () => {
   // 화면에서 바꾼 옵션을 임시 프리셋으로 저장해 검색에 쓴다
@@ -139,7 +192,12 @@ $('go').onclick = async () => {
       depart: $('depart').value, start_fuel_pct: Number($('start_fuel_pct').value), preset: '_현재'})});
   const d = await res.json();
   if (!res.ok) { $('out').innerHTML = `<p class="err">${esc(typeof d.detail === 'string' ? d.detail : '입력값을 확인하세요')}</p>`; return; }
-  layer.clearLayers();
+  layer.clearLayers(); cursor2d.remove();
+  window.lastPlan = d;
+  const pm = planMarkers(d);
+  window.markers2d = pm.map(m => L.circleMarker([m.lat, m.lng], {radius: 6, color: m.color}).bindPopup(m.html).addTo(layer));
+  if (app3d.on) app3d.m3d.setPlan(d, pm);
+  showProfile(d);
   const line = L.polyline(d.path.map(([x, y]) => [y, x]), {color: '#2563eb'}).addTo(layer);
   map.fitBounds(line.getBounds());
   let h = `<h3>요약</h3>${esc(d.origin[2])} → ${esc(d.destination[2])}<br>${d.summary.km}km · 운전 ${Math.floor(d.summary.drive_min/60)}시간 ${d.summary.drive_min%60}분 · ${d.summary.days}일`;
@@ -151,19 +209,19 @@ $('go').onclick = async () => {
     if (!f.candidates.length) h += '<div class="c err">조건에 맞는 주유소 없음</div>';
     f.candidates.forEach((c, j) => {
       h += `<div class="c">${j+1}. ${esc(c.name)} ${c.price}원 · 경로 ${c.route_km}km 지점 · ${c.dist_m}m</div>`;
-      marker(c, '#dc2626', `${esc(c.name)} ${c.price}원`);
     });
   });
   d.meals.forEach(m => {
     h += `<h3>🍚 ${m.day}일차 ${m.time} 식사 (경로 ${m.route_km}km)</h3>`;
     if (!m.candidates.length) h += '<div class="c err">반경 안에 식당 없음</div>';
-    m.candidates.forEach((c, j) => { h += `<div class="c">${j+1}. ${link(c)} · ${c.dist_m}m</div>`; marker(c, '#16a34a', link(c)); });
+    m.candidates.forEach((c, j) => { h += `<div class="c">${j+1}. ${link(c)} · ${c.dist_m}m</div>`; });
   });
   d.lodging.forEach(l => {
     h += `<h3>🛏 ${l.night}박 (경로 ${l.route_km}km)</h3>`;
     if (!l.candidates.length) h += '<div class="c err">반경 안에 숙소 없음</div>';
-    l.candidates.forEach((c, j) => { h += `<div class="c">${j+1}. ${link(c)} · ${c.dist_m}m</div>`; marker(c, '#9333ea', link(c)); });
+    l.candidates.forEach((c, j) => { h += `<div class="c">${j+1}. ${link(c)} · ${c.dist_m}m</div>`; });
   });
+  if (d.profile_error) h += `<div class="c err">${esc(d.profile_error)}</div>`;
   $('out').innerHTML = h;
 };
 const now = new Date(); now.setMinutes(now.getMinutes() - now.getTimezoneOffset());

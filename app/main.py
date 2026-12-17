@@ -1,4 +1,4 @@
-"""실행: uvicorn app.main:app --host <Tailscale IP> --port 8000"""
+"""실행: uvicorn app.main:app --host 127.0.0.1 --port 8000"""
 import json
 import os
 import time
@@ -11,7 +11,7 @@ from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
-from . import providers
+from . import dem, elevation, net, providers
 from .planner import check_rules, plan
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -30,15 +30,12 @@ class CachedStatic(StaticFiles):
 
 
 app.mount("/static", CachedStatic(directory=ROOT / "app" / "static"), name="static")
-# OSM 타일 정책: 앱을 알 수 있는 User-Agent를 보내고, 받은 타일은 캐시해 다시 받지 않는다.
-_tiles = httpx.Client(headers={"User-Agent": "travelroute-dashboard/0.1 (personal trip planner)"},
-                      timeout=10, verify=providers._VERIFY)
+app.include_router(dem.router)
 
 
 def fetch_tile(z, x, y):
-    r = _tiles.get(f"https://tile.openstreetmap.org/{z}/{x}/{y}.png")
-    r.raise_for_status()
-    return r.content
+    # OSM 타일 정책: net이 앱 이름 User-Agent를 붙이고, 받은 타일은 캐시해 다시 받지 않는다.
+    return net.limited_get(f"https://tile.openstreetmap.org/{z}/{x}/{y}.png").content
 
 
 @app.exception_handler(httpx.HTTPError)
@@ -125,4 +122,9 @@ def make_plan(req: PlanRequest):
     result = plan(route, rules, req.depart, req.start_fuel_pct,
                   providers.gas_stations, providers.places)
     result["origin"], result["destination"] = o, d
+    try:
+        result["profile"] = elevation.profile(result["path"])
+    except Exception as e:   # 고도를 못 구해도 경로 검색은 성공으로 돌려준다(키·URL은 넣지 않는다)
+        code = getattr(getattr(e, "response", None), "status_code", "")
+        result["profile"], result["profile_error"] = None, f"고도 조회 실패: {type(e).__name__} {code}".strip()
     return result
