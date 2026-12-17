@@ -6,6 +6,7 @@ const empty = () => ({type: 'FeatureCollection', features: []});
 let ml = null;            // import()한 maplibre 모듈
 let map = null, markers = [], popup = null, exag = 1.5;
 let curPlan = null, curCursor = null, ready = false, settle = null;   // ready: style.load 이후
+let on = false, gen = 0;   // on: 3D가 켜져 있는가(지도는 나가도 지우지 않고 다시 쓴다). gen: 진입 번호
 
 const markerData = ms => ({type: 'FeatureCollection', features: ms.map((m, i) => ({
   type: 'Feature', properties: {i, color: m.color}, geometry: {type: 'Point', coordinates: [m.lng, m.lat]}}))});
@@ -41,16 +42,47 @@ function style(plan, ms) {
   };
 }
 
+const planBounds = plan => plan && plan.path && plan.path.length > 1
+  ? (b => [[b[0], b[1]], [b[2], b[3]]])(plan.path.reduce((a, [x, y]) =>
+    [Math.min(a[0], x), Math.min(a[1], y), Math.max(a[2], x), Math.max(a[3], y)], [180, 90, -180, -90]))
+  : null;
+
+// 다시 들어올 때: 문맥·작업자·스타일은 그대로 쓰고, 타일은 새로 받는다(B안 terrain.js와 같은 조건).
+// 첫 장면 = 타일을 비우고 새 시점으로 옮긴 뒤 첫 idle (처음 만들 때의 load와 같은 뜻: 보이는 타일이 다 그려짐)
+async function reenter({center, zoom, plan}) {
+  const m = map, me = ++gen;
+  on = true;
+  m.resize();   // 숨겨져 있던 동안의 크기 변화
+  if (ready) {
+    m.getSource('m3d-route').setData(routeData(plan));
+    m.getSource('m3d-markers').setData(markerData(markers));
+    m.getSource('m3d-cursor').setData(empty());
+    m.setTerrain({source: 'm3d-dem', exaggeration: exag});
+  }
+  // 바탕·고도 타일 캐시를 비운다. style._clearSource는 MapLibre 내부 함수(6.22.0, setStyle 때 쓰는 것)
+  for (const id of ['m3d-base', 'm3d-dem']) m.style._clearSource(id);
+  const b = planBounds(plan);
+  m.jumpTo(b ? {...m.cameraForBounds(b, {padding: 40}), pitch: 55, bearing: 0}
+    : {center: [center[1], center[0]], zoom: zoom - 1, pitch: 55, bearing: 0});
+  await new Promise(r => { settle = r; m.once('idle', r); });
+  if (me !== gen || !on) return;   // 기다리는 중에 exit·재진입됨
+  settle = null;
+  performance.mark('m3d:first-frame');
+}
+
 export async function enter({container, center, zoom, plan = null, markers: ms = [], exaggeration = 1.5}) {
-  if (map) exit();
+  if (on) exit();
   if (!document.getElementById('m3d-css')) {
     const l = document.createElement('link');
     l.id = 'm3d-css'; l.rel = 'stylesheet'; l.href = BASE + 'maplibre-gl.css';
     document.head.appendChild(l);   // 기다리지 않는다
   }
   ml ??= await import(BASE + 'maplibre-gl.mjs');
-  if (map) exit();   // import 중에 다른 enter가 먼저 지도를 만들었다
-  exag = exaggeration; markers = ms; curPlan = plan; curCursor = null; ready = false;
+  if (on) exit();   // import 중에 다른 enter가 먼저 들어왔다
+  exag = exaggeration; markers = ms; curPlan = plan; curCursor = null;
+  if (map) return reenter({center, zoom, plan});
+  on = true; ready = false;
+  const me = ++gen;
   const opts = {
     container, style: style(plan, ms),
     center: [center[1], center[0]], zoom: zoom - 1, pitch: 55,
@@ -58,16 +90,14 @@ export async function enter({container, center, zoom, plan = null, markers: ms =
     renderWorldCopies: false, fadeDuration: 0, cancelPendingTileRequestsWhileZooming: true,
     // 다중 샘플링: canvasContextAttributes.antialias 기본 false (d.ts 12983) → 따로 끄지 않음
   };
-  if (plan && plan.path && plan.path.length > 1) {   // 생성자 bounds: 새 시점만 그리고 타일을 한 번만 받는다
-    const b = plan.path.reduce((a, [x, y]) => [Math.min(a[0], x), Math.min(a[1], y), Math.max(a[2], x), Math.max(a[3], y)],
-      [180, 90, -180, -90]);
-    opts.bounds = [[b[0], b[1]], [b[2], b[3]]];
+  const b = planBounds(plan);
+  if (b) {   // 생성자 bounds: 새 시점만 그리고 타일을 한 번만 받는다
+    opts.bounds = b;
     opts.fitBoundsOptions = {padding: 40, pitch: 55};
   }
   const m = map = new ml.Map(opts);
   // 스타일 소스가 생긴 뒤에야 LOD가 적용된다(생성 직후엔 소스 0개)
   m.once('style.load', () => {
-    if (map !== m) return;
     m.setSourceTileLodParams(3, 2);
     ready = true;
     m.getSource('m3d-route').setData(routeData(curPlan));
@@ -83,18 +113,18 @@ export async function enter({container, center, zoom, plan = null, markers: ms =
   m.on('mouseenter', 'm3d-markers', () => { m.getCanvas().style.cursor = 'pointer'; });
   m.on('mouseleave', 'm3d-markers', () => { m.getCanvas().style.cursor = ''; });
   await new Promise(r => { settle = r; m.once('load', r); });   // exit이 먼저 오면 settle로 끝낸다
-  if (map !== m) return;   // 로드 중에 exit됨
+  if (me !== gen || !on) return;   // 로드 중에 exit됨
   settle = null;
   performance.mark('m3d:first-frame');
 }
 
 export function exit() {
-  if (!map) return null;
+  if (!on) return null;
   const c = map.getCenter(), r = {center: [c.lat, c.lng], zoom: map.getZoom() + 1};
   popup?.remove(); popup = null;
   const f = settle; settle = null;
-  map.remove();   // 컨텍스트·워커·이벤트 해제 (d.ts 15859 주석)
-  map = null; markers = []; ready = false;
+  map.stop();   // 지도는 지우지 않는다(다음 진입에 다시 씀). 진행 중인 움직임만 멈춘다
+  on = false; markers = [];
   f?.();
   return r;
 }
@@ -117,4 +147,4 @@ export function showCursor(lngLat) {
     ? {type: 'Feature', properties: {}, geometry: {type: 'Point', coordinates: lngLat}} : empty());
 }
 
-export const getMap = () => map;
+export const getMap = () => on ? map : null;
