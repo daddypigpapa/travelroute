@@ -4,8 +4,9 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>여행 루트</title>
-<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/leaflet@1.9.4/dist/leaflet.css">
-<script src="https://cdn.jsdelivr.net/npm/leaflet@1.9.4/dist/leaflet.js"></script>
+<!-- Leaflet은 서버에서 직접 준다(외부 CDN 왕복·회사망 검사 지연 없음, 브라우저 캐시 하루) -->
+<link rel="stylesheet" href="/static/vendor/leaflet.css">
+<script src="/static/vendor/leaflet.js"></script>
 <style>
   body { margin: 0; font: 14px/1.5 system-ui, sans-serif; display: flex; height: 100vh; }
   #side { width: 360px; overflow-y: auto; padding: 12px; box-sizing: border-box; border-right: 1px solid #ddd; }
@@ -58,24 +59,28 @@
 </div>
 <div id="map"></div>
 <script>
-const map = L.map('map', {minZoom: 6}).setView([36.3, 128.0], 7);
-// 로딩 속도: 상세 타일은 대한민국 범위만 받고, 이웃 나라는 지명 없는 벡터 윤곽으로 그린다
-L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png',
-  {bounds: [[33.0, 124.5], [38.7, 131.0]], attribution: '© OpenStreetMap, Natural Earth'}).addTo(map);
+// preferCanvas: 경로선(수천 점)·후보 마커를 SVG 대신 캔버스 한 장에 그려 이동·확대가 가볍다
+const map = L.map('map', {minZoom: 6, preferCanvas: true,
+  maxBounds: [[24, 108], [48, 149]], maxBoundsViscosity: 1}).setView([36.3, 128.0], 7);
+// 타일은 우리 서버(/tiles)가 OSM에서 한 번 받아 디스크에 보관한 것을 준다 → 두 번째부터 즉시
+// 상세 타일은 대한민국 범위만 받고, 이웃 나라는 지명 없는 윤곽으로 그린다
+L.tileLayer('/tiles/{z}/{x}/{y}.png', {bounds: [[33.0, 124.5], [38.7, 131.0]], maxZoom: 19,
+  updateWhenZooming: false,   // 확대 애니메이션 중에는 타일을 요청하지 않고 끝난 뒤 한 번만
+  keepBuffer: 4,              // 화면 밖 타일을 넉넉히 남겨 되돌아올 때 다시 받지 않는다
+  attribution: '© OpenStreetMap, Natural Earth'}).addTo(map);
 map.createPane('under').style.zIndex = 150;   // 타일 아래: 북한·중국 등 (휴전선 부근 상세 타일을 가리지 않게)
 map.createPane('over').style.zIndex = 250;    // 타일 위: 일본 (범위 안에 걸친 규슈 지명을 덮는다)
+const under = L.canvas({pane: 'under'}), over = L.canvas({pane: 'over'});
 async function drawNeighbors() {
-  const [topo, {feature}] = await Promise.all([
-    fetch('https://cdn.jsdelivr.net/npm/world-atlas@2.0.2/countries-50m.json').then(r => r.json()),
-    import('https://cdn.jsdelivr.net/npm/topojson-client@3.1.0/+esm')]);
-  const all = feature(topo, topo.objects.countries).features;
-  const draw = (ids, pane) => L.geoJSON(all.filter(f => ids.includes(f.id)), {pane, interactive: false,
+  // 미리 잘라 둔 이웃 나라 윤곽(동아시아 범위만, 60KB). 예전: 세계 전체 750KB + 변환 라이브러리
+  const all = (await (await fetch('/static/neighbors.geojson')).json()).features;
+  const draw = (ids, renderer) => L.geoJSON(all.filter(f => ids.includes(f.properties.id)), {renderer, interactive: false,
     style: {color: '#b9a9bd', weight: 1, fillColor: '#f2efe9', fillOpacity: 1}}).addTo(map);
-  draw(['156', '158', '408', '496', '643'], 'under');  // 중국·대만·북한·몽골·러시아
+  draw(['156', '158', '408', '496', '643'], under);  // 중국·대만·북한·몽골·러시아
   // 대한해협 동쪽의 상세 타일(규슈·대마도 지명)을 바다색으로 덮고 일본 윤곽을 얹는다
   L.polygon([[36.2, 136], [36.2, 131.4], [34.85, 129.35], [34.1, 128.9], [31, 127.6], [31, 136]],
-    {pane: 'over', interactive: false, stroke: false, fillColor: '#aad3df', fillOpacity: 1}).addTo(map);
-  draw(['392'], 'over');                               // 일본
+    {renderer: over, interactive: false, stroke: false, fillColor: '#aad3df', fillOpacity: 1}).addTo(map);
+  draw(['392'], over);                               // 일본
   for (const [name, at] of [['중국', [36.4, 118]], ['북한', [41.5, 127.8]], ['일본', [35.3, 134]]])
     L.marker(at, {interactive: false, icon: L.divIcon({className: 'country', html: name, iconSize: null})}).addTo(map);
 }

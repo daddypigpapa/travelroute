@@ -3,3 +3,4 @@
 __pycache__/
 .pytest_cache/
 presets/_*.json
+tile_cache/

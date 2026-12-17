@@ -1,7 +1,15 @@
 """외부 API 호출. 키는 ~/claude/key.env(공유)에서 읽고, 프로젝트 key.env에 값이 있으면 그것이 이긴다."""
 from pathlib import Path
 
+import ssl
+
 import httpx
+
+try:  # 윈도우 인증서 저장소를 쓴다(회사망 SSL 검사 장비의 루트 인증서는 여기만 등록되어 있음)
+    import truststore
+    _VERIFY = truststore.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+except ImportError:
+    _VERIFY = True
 
 from .geo import from_katec, route_from_kakao, to_katec
 
@@ -35,7 +43,7 @@ def geocode(query):
     """장소명·주소 → (lng, lat). 키워드 검색에 없으면(상호 없는 주소) 주소 검색."""
     for kind, name in (("keyword", "place_name"), ("address", "address_name")):
         r = httpx.get(f"https://dapi.kakao.com/v2/local/search/{kind}.json",
-                      params={"query": query, "size": 1}, headers=_kakao_headers(), timeout=10)
+                      params={"query": query, "size": 1}, headers=_kakao_headers(), timeout=10, verify=_VERIFY)
         r.raise_for_status()
         docs = r.json()["documents"]
         if docs:
@@ -49,7 +57,7 @@ def directions(origin, dest, priority="RECOMMEND", avoid_toll=False):
     if avoid_toll:
         params["avoid"] = "toll"
     r = httpx.get("https://apis-navi.kakaomobility.com/v1/directions",
-                  params=params, headers=_kakao_headers(), timeout=15)
+                  params=params, headers=_kakao_headers(), timeout=15, verify=_VERIFY)
     r.raise_for_status()
     return route_from_kakao(r.json())
 
@@ -63,7 +71,7 @@ def places(pt, radius_m, category, query=""):
         url = "https://dapi.kakao.com/v2/local/search/keyword.json"
     else:
         url = "https://dapi.kakao.com/v2/local/search/category.json"
-    r = httpx.get(url, params=params, headers=_kakao_headers(), timeout=10)
+    r = httpx.get(url, params=params, headers=_kakao_headers(), timeout=10, verify=_VERIFY)
     r.raise_for_status()
     return [{"name": d["place_name"], "category": d["category_name"],
              "address": d["road_address_name"] or d["address_name"],
@@ -77,7 +85,7 @@ def gas_stations(pt, radius_m, fuel_code):
     x, y = to_katec(*pt)
     r = httpx.get("http://www.opinet.co.kr/api/aroundAll.do",
                   params={"code": OPINET_KEY, "x": x, "y": y, "radius": min(radius_m, 5000),
-                          "sort": 1, "prodcd": fuel_code, "out": "json"}, timeout=10)
+                          "sort": 1, "prodcd": fuel_code, "out": "json"}, timeout=10, verify=_VERIFY)
     r.raise_for_status()
     out = []
     for o in r.json()["RESULT"]["OIL"]:

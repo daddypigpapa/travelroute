@@ -1,4 +1,5 @@
 """API 연결 점검: 외부 호출을 가짜로 바꿔 /api/plan과 프리셋 저장을 확인."""
+import os
 import shutil
 
 import httpx
@@ -92,3 +93,36 @@ def test_geocode_falls_back_to_address(monkeypatch):
     assert providers.geocode("하회리 800") == (128.5, 36.5, "하회리 800")
     with pytest.raises(ValueError):
         providers.geocode("없는곳")
+
+
+def test_tile_is_cached_on_disk(client, monkeypatch, tmp_path):
+    calls = []
+    monkeypatch.setattr(main, "TILE_DIR", tmp_path / "tiles")
+    monkeypatch.setattr(main, "fetch_tile", lambda z, x, y: calls.append((z, x, y)) or b"\x89PNG-fake")
+    for _ in range(2):
+        r = client.get("/tiles/7/109/49.png")
+        assert r.status_code == 200 and r.content == b"\x89PNG-fake"
+    assert calls == [(7, 109, 49)]          # 두 번째는 디스크에서
+    assert "max-age" in r.headers["cache-control"]
+
+
+def test_tile_out_of_range(client):
+    assert client.get("/tiles/7/200/49.png").status_code == 404
+    assert client.get("/tiles/25/0/0.png").status_code == 404
+
+
+def test_stale_tile_served_when_fetch_fails(client, monkeypatch, tmp_path):
+    p = tmp_path / "tiles" / "7" / "109" / "49.png"
+    p.parent.mkdir(parents=True); p.write_bytes(b"old")
+    os.utime(p, (0, 0))                     # 아주 오래된 타일
+    monkeypatch.setattr(main, "TILE_DIR", tmp_path / "tiles")
+    def boom(*a):
+        raise httpx.ConnectError("down", request=httpx.Request("GET", "https://tile.openstreetmap.org"))
+    monkeypatch.setattr(main, "fetch_tile", boom)
+    assert client.get("/tiles/7/109/49.png").content == b"old"
+
+
+def test_static_vendor_served(client):
+    r = client.get("/static/vendor/leaflet.js")
+    assert r.status_code == 200 and "max-age" in r.headers["cache-control"]
+    assert client.get("/static/neighbors.geojson").json()["type"] == "FeatureCollection"
