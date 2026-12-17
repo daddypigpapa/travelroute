@@ -131,3 +131,25 @@ A안 실측과 기획서의 B안 목표를 나란히 적었다. 판단은 사용
 - 이 보고서의 측정은 PC(pc-월급도둑)에서 한 번 돌린 값이다. 반복 측정 분산은 기록하지 않았다.
 - 측정 중 `document.hasFocus()`가 false였다. 포커스가 있는 상태의 값은 모른다.
 - G7 원인(측정 잡음인지 3D 비용인지)과 G8에서 대구가 0회인 이유는 확인하지 않았다.
+
+## 7. 2회차 측정 (사용자 결정 반영, 2026-12-17)
+
+사용자가 G7·G8을 해석 (가)로 정했다(계약 보완 15). 목표 수치는 그대로이고 해석만 정했다.
+- G7: 이동 중 `frameP95` ≤ 같은 화면·같은 지도의 정지 기준선 `idleBaseP95`(지도가 그리지 않는 5초의 rAF 95백분위, `idleBaseRenders`=0일 때 유효).
+- G8: moveend 뒤 "마지막 idle"(그 뒤 200ms 동안 render 없음)부터 5초 동안 render 수. 그 전의 MapLibre 마무리 프레임은 `trailingRenders`로 따로 기록한다.
+
+측정 조건은 1절과 같다(창 표시, Intel UHD, pixelRatio 1.5, refreshMs 16.7). `debug.js`는 F5(`62fe6cf`) 판이다. 브라우저 캐시를 지운 뒤 잰 값이다.
+
+| 장면 | 첫 장면 중앙값 / G6 ≤500 | frameP95 ≤ idleBaseP95 / G7 | 놓친 프레임 | idleRenders(마지막 idle 뒤) / G8 =0 | trailingRenders | 판정 |
+| --- | --- | --- | --- | --- | --- | --- |
+| 대구 시내 | 334 / 통과 | 16.8 ≤ 16.8 / 통과 | 0 | 0 / 통과 | 0 | 통과 |
+| 대관령 | 336 / 통과 | 16.8 ≤ 16.8 / 통과 | 0 | 0 / 통과 | 1 | 통과 |
+| 한반도 전체 | 282 / 통과 | 16.8 ≤ 16.8 / 통과 | 0 | 0 / 통과 | 1 | 통과 |
+
+원래 글자 그대로의 기준(16.7)과 비교하면 frameP95 16.8은 여전히 0.1ms 넘는다. 이 차이는 4절의 환경 한계(정지 상태도 16.8)다.
+
+```json
+[{"scene":"대구 시내","firstFrameMs":[373,295,334,350,273],"firstFrameMedian":334,"frameP50":16.7,"frameP95":16.8,"frames":300,"idleRenders":0,"trailingRenders":0,"idleBaseP50":16.7,"idleBaseP95":16.8,"idleBaseRenders":0,"droppedFrames":0,"definition":"G7=frameP95<=idleBaseP95, G8=last-idle","idleWaitMs":25,"refreshMs":16.7,"pixelRatio":1.5,"renderer":"ANGLE (Intel, Intel(R) UHD Graphics (0x000046D1) Direct3D11 vs_5_0 ps_5_0, D3D11)","mapZoom":11,"firstEntryIncludesLoad":true},
+{"scene":"대관령","firstFrameMs":[319,385,397,330,336],"firstFrameMedian":336,"frameP50":16.7,"frameP95":16.8,"frames":300,"idleRenders":0,"trailingRenders":1,"idleBaseP50":16.7,"idleBaseP95":16.8,"idleBaseRenders":0,"droppedFrames":0,"definition":"G7=frameP95<=idleBaseP95, G8=last-idle","idleWaitMs":10,"refreshMs":16.7,"pixelRatio":1.5,"renderer":"ANGLE (Intel, Intel(R) UHD Graphics (0x000046D1) Direct3D11 vs_5_0 ps_5_0, D3D11)","mapZoom":11,"firstEntryIncludesLoad":false},
+{"scene":"한반도 전체","firstFrameMs":[271,295,277,301,282],"firstFrameMedian":282,"frameP50":16.7,"frameP95":16.8,"frames":300,"idleRenders":0,"trailingRenders":1,"idleBaseP50":16.7,"idleBaseP95":16.8,"idleBaseRenders":0,"droppedFrames":0,"definition":"G7=frameP95<=idleBaseP95, G8=last-idle","idleWaitMs":11,"refreshMs":16.7,"pixelRatio":1.5,"renderer":"ANGLE (Intel, Intel(R) UHD Graphics (0x000046D1) Direct3D11 vs_5_0 ps_5_0, D3D11)","mapZoom":6.5,"firstEntryIncludesLoad":false}]
+```
