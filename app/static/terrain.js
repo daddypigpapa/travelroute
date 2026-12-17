@@ -1,7 +1,8 @@
 // B안 자체 지형 엔진 (WebGL2 직접 호출, 라이브러리 없음). map3d.js와 같은 함수를 내보낸다.
 // B1 뼈대 + B2 쿼드트리: z6 뿌리에서 내려가며 프러스텀 컬링(평면 마스크)과 화소 오차 LOD로 타일을 고르고,
 // 공유 격자(치마 포함) 하나로 인스턴싱 1회 그리기. 텍스처 배열 256층이 GPU 타일 캐시(LRU 교체)다.
-// 경로·후보(B3), 올리기 예산·관성·자동 낮추기(B4)는 아직 없다.
+// B3: 경로는 화면 폭이 일정한 띠로 두 번 그린다(보이는 곳은 불투명, 산 뒤는 30%). 후보와 그래프 커서는 점으로 그린다.
+// 올리기 예산·관성·자동 낮추기(B4)는 아직 없다.
 // 움직이거나 타일이 도착할 때만 그린다. 멈춰 있으면 프레임을 만들지 않는다.
 const R = 6378137, HALF = Math.PI * R;            // 웹 메르카토르 반지름, 세계 절반 폭(m)
 const N = 257, GRID = 65, LAYERS = 256, MIPS = 9; // 바탕 256→1 밉맵 9단계
@@ -43,6 +44,35 @@ void main() {
   float l = max(dot(n, normalize(vec3(-1.0, 1.0, 1.4))), 0.0);   // 북서쪽 45° 빛
   o = vec4(texture(uBase, vUV).rgb * (0.45 + 0.75 * l), 1.0);
 }`;
+
+// 경로 띠: 점마다 정점 2개(양옆). 앞뒤 점의 화면 방향으로 법선을 구해 화소 단위로 벌린다
+const VS_ROUTE = `#version 300 es
+precision highp float;
+layout(location=0) in vec3 aP; layout(location=1) in vec3 aPrev; layout(location=2) in vec3 aNext;
+layout(location=3) in float aSide;
+uniform mat4 uMVP; uniform vec2 uOff, uRes; uniform float uZ, uLift, uHalf;
+vec4 clip(vec3 p) { return uMVP * vec4(p.xy + uOff, p.z * uZ + uLift, 1.0); }
+void main() {
+  vec4 c = clip(aP), a = clip(aPrev), b = clip(aNext);
+  vec2 s = c.xy / c.w * uRes, sa = a.xy / a.w * uRes, sb = b.xy / b.w * uRes;
+  vec2 d = sb - sa;
+  d = length(d) < 1e-4 ? vec2(1.0, 0.0) : normalize(d);
+  c.xy += vec2(-d.y, d.x) * aSide * uHalf / uRes * c.w;
+  gl_Position = c;
+}`;
+const FS_COLOR = `#version 300 es
+precision mediump float; uniform vec4 uColor; out vec4 o; void main() { o = uColor; }`;
+// 후보·커서 점: 항상 화면을 향하는 원(테두리 포함)
+const VS_PT = `#version 300 es
+precision highp float;
+layout(location=0) in vec3 aPos; layout(location=1) in vec4 aCol; layout(location=2) in vec4 aEdge;
+uniform mat4 uMVP; out vec4 vCol, vEdge;
+void main() { gl_Position = uMVP * vec4(aPos, 1.0); gl_PointSize = aEdge.a; vCol = aCol; vEdge = vec4(aEdge.rgb, 1.0); }`;
+const FS_PT = `#version 300 es
+precision mediump float; in vec4 vCol, vEdge; out vec4 o;
+void main() { float r = length(gl_PointCoord - 0.5) * 2.0; if (r > 1.0) discard; o = r > 0.62 ? vEdge : vCol; }`;
+const ROUTE_RGB = [0x25 / 255, 0x63 / 255, 0xeb / 255], ROUTE_PX = 4, LIFT_M = 8, PT_PX = 13, PICK_PX = 12;
+const hex = h => [1, 3, 5].map(i => parseInt(h.slice(i, i + 2), 16) / 255);
 
 // --- 행렬 (열 우선) ---
 function perspective(fov, asp, near, far) {
@@ -97,7 +127,7 @@ const mpp = zoom => 2 * HALF / (256 * 2 ** zoom);   // 2D 지도 확대 단계�
 
 let S = null;   // 현재 장면. exit에서 null
 
-function compile(gl) {
+function compile(gl, VS, FS) {
   const sh = (type, src) => {
     const s = gl.createShader(type);
     gl.shaderSource(s, src); gl.compileShader(s);
@@ -112,8 +142,9 @@ function compile(gl) {
 }
 
 function setup(gl) {
-  const prog = compile(gl);
-  gl.bindVertexArray(gl.createVertexArray());
+  const prog = compile(gl, VS, FS);
+  const vao = gl.createVertexArray();
+  gl.bindVertexArray(vao);
   const G = GRID + 2;   // 치마 한 줄씩 포함한 67×67
   const grid = new Float32Array(G * G * 2), idx = new Uint16Array((G - 1) ** 2 * 6);
   for (let j = 0, k = 0; j < G; j++) for (let i = 0; i < G; i++) { grid[k++] = i - 1; grid[k++] = j - 1; }
@@ -153,8 +184,127 @@ function setup(gl) {
   gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1);   // 257×2바이트 행은 4의 배수가 아니다
   gl.enable(gl.DEPTH_TEST);   // 치마 벽은 보는 방향에 따라 뒷면이 되므로 면 컬링은 쓰지 않는다
   gl.clearColor(...SKY, 1);
-  return {prog, inst, uMVP: gl.getUniformLocation(prog, 'uMVP'), uZ: gl.getUniformLocation(prog, 'uZ')};
+  gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
+  const U = (p, ...ns) => Object.fromEntries(ns.map(n => [n, gl.getUniformLocation(p, n)]));
+  const attrs = (buf, sizes, stride) => {   // 붙어 있는 float 속성들
+    gl.bindBuffer(gl.ARRAY_BUFFER, buf);
+    let off = 0;
+    sizes.forEach((n, i) => { gl.enableVertexAttribArray(i); gl.vertexAttribPointer(i, n, gl.FLOAT, false, stride * 4, off * 4); off += n; });
+  };
+  const route = {prog: compile(gl, VS_ROUTE, FS_COLOR), vao: gl.createVertexArray(), buf: gl.createBuffer(), n: 0};
+  gl.bindVertexArray(route.vao); attrs(route.buf, [3, 3, 3, 1], 10);
+  Object.assign(route, U(route.prog, 'uMVP', 'uOff', 'uRes', 'uZ', 'uLift', 'uHalf', 'uColor'));
+  const pts = {prog: compile(gl, VS_PT, FS_PT), vao: gl.createVertexArray(), buf: gl.createBuffer()};
+  gl.bindVertexArray(pts.vao); attrs(pts.buf, [3, 4, 4], 11);
+  Object.assign(pts, U(pts.prog, 'uMVP'));
+  gl.bindVertexArray(null);
+  return {prog, vao, inst, route, pts, uMVP: gl.getUniformLocation(prog, 'uMVP'), uZ: gl.getUniformLocation(prog, 'uZ')};
 }
+
+// --- 경로·후보 ---
+// 경로 고도는 /api/plan의 profile(60m 간격, z11 쌍선형)을 쓴다. 없으면 지금 GPU에 있는 타일에서 읽는다
+function buildRoute(plan) {
+  const {gl} = S, r = S.g.route;
+  r.n = 0; S.routeOrigin = null;
+  const pf = plan?.profile, src = pf?.path?.length > 1 ? pf.path : plan?.path;
+  if (!src || src.length < 2) return;
+  const m = src.map(([lng, lat]) => toMerc(lat, lng));
+  const h = pf?.path === src ? pf.elev_m : m.map(([x, y]) => heightAt(x, y));
+  const [ox, oy] = S.routeOrigin = m[0], n = m.length;   // 띠 좌표는 첫 점 기준(f32), 카메라와의 차이는 uOff로
+  const p = i => [m[i][0] - ox, m[i][1] - oy, h[i]];
+  const v = new Float32Array(n * 2 * 10);
+  for (let i = 0, k = 0; i < n; i++) {
+    const a = p(i), pr = p(Math.max(i - 1, 0)), nx = p(Math.min(i + 1, n - 1));
+    for (const side of [-1, 1]) { v.set([...a, ...pr, ...nx, side], k); k += 10; }
+  }
+  gl.bindBuffer(gl.ARRAY_BUFFER, r.buf);
+  gl.bufferData(gl.ARRAY_BUFFER, v, gl.STATIC_DRAW);
+  r.n = n * 2;
+  S.routeBox = m.reduce((b, [x, y]) => [Math.min(b[0], x), Math.min(b[1], y), Math.max(b[2], x), Math.max(b[3], y)],
+    [Infinity, Infinity, -Infinity, -Infinity]);
+}
+
+function pointsNow() {   // 후보와 커서를 카메라 기준 좌표로 (매 프레임, 수십 개)
+  const list = S.markers.map(mk => ({mk, ll: [mk.lng, mk.lat], col: [...hex(mk.color), 1], edge: [1, 1, 1, PT_PX]}));
+  if (S.cursor) list.push({ll: S.cursor, col: [1, 1, 1, 1], edge: [0.07, 0.07, 0.07, PT_PX]});
+  const dpr = window.devicePixelRatio || 1;
+  for (const q of list) {
+    const [x, y] = toMerc(q.ll[1], q.ll[0]);
+    q.pos = [x - S.cam.x, y - S.cam.y, (heightAt(x, y) + LIFT_M) * S.zScale];
+    q.edge[3] *= dpr;
+  }
+  return list;
+}
+
+function project(p) {   // 카메라 기준 좌표 → 캔버스 CSS 화소. 카메라 뒤면 null
+  const m = S.mvp, w = m[3] * p[0] + m[7] * p[1] + m[11] * p[2] + m[15];
+  if (w <= 0) return null;
+  const x = (m[0] * p[0] + m[4] * p[1] + m[8] * p[2] + m[12]) / w, y = (m[1] * p[0] + m[5] * p[1] + m[9] * p[2] + m[13]) / w;
+  return [(x + 1) / 2 * S.canvas.clientWidth, (1 - y) / 2 * S.canvas.clientHeight];
+}
+
+function drawOverlays() {
+  const {gl, g, cam} = S;
+  if (g.route.n && S.routeOrigin) {
+    const r = g.route, dpr = window.devicePixelRatio || 1;
+    gl.useProgram(r.prog); gl.bindVertexArray(r.vao);
+    gl.uniformMatrix4fv(r.uMVP, false, S.mvp);
+    gl.uniform2f(r.uOff, S.routeOrigin[0] - cam.x, S.routeOrigin[1] - cam.y);
+    gl.uniform2f(r.uRes, S.canvas.width / 2, S.canvas.height / 2);
+    gl.uniform1f(r.uZ, S.zScale); gl.uniform1f(r.uLift, LIFT_M * S.zScale); gl.uniform1f(r.uHalf, ROUTE_PX / 2 * dpr);
+    gl.depthMask(false); gl.enable(gl.BLEND);
+    gl.depthFunc(gl.GREATER); gl.uniform4f(r.uColor, ...ROUTE_RGB, 0.3);   // 산 뒤로 넘어간 부분
+    gl.drawArrays(gl.TRIANGLE_STRIP, 0, r.n);
+    gl.depthFunc(gl.LEQUAL); gl.uniform4f(r.uColor, ...ROUTE_RGB, 1);      // 보이는 부분
+    gl.drawArrays(gl.TRIANGLE_STRIP, 0, r.n);
+    gl.depthFunc(gl.LESS); gl.depthMask(true); gl.disable(gl.BLEND);
+  }
+  const pts = S.pts = pointsNow();
+  if (pts.length) {
+    const p = g.pts, v = new Float32Array(pts.length * 11);
+    pts.forEach((q, i) => v.set([...q.pos, ...q.col, ...q.edge], i * 11));
+    gl.useProgram(p.prog); gl.bindVertexArray(p.vao);
+    gl.bindBuffer(gl.ARRAY_BUFFER, p.buf); gl.bufferData(gl.ARRAY_BUFFER, v, gl.DYNAMIC_DRAW);
+    gl.uniformMatrix4fv(p.uMVP, false, S.mvp);
+    gl.disable(gl.DEPTH_TEST);   // 후보는 산에 가려도 늘 보이게(클릭 대상)
+    gl.drawArrays(gl.POINTS, 0, pts.length);
+    gl.enable(gl.DEPTH_TEST);
+  }
+  gl.bindVertexArray(g.vao);
+  if (S.popup) {   // 팝업은 후보를 따라간다
+    const at = project(S.popup.pos());
+    S.popup.el.style.display = at ? '' : 'none';
+    if (at) S.popup.el.style.transform = `translate(${at[0]}px, ${at[1]}px) translate(-50%, calc(-100% - 10px))`;
+  }
+}
+
+function pick(cx, cy) {   // 화면 좌표 거리로 가장 가까운 후보
+  let best = null, bd = PICK_PX;
+  for (const q of S.pts || []) {
+    if (!q.mk) continue;
+    const at = project(q.pos);
+    const d = at && Math.hypot(at[0] - cx, at[1] - cy);
+    if (at && d < bd) { bd = d; best = q.mk; }
+  }
+  closePopup();
+  if (!best) return;
+  const el = document.createElement('div');
+  el.className = 'm3d-popup';
+  el.style.cssText = 'position:absolute;left:0;top:0;z-index:2;background:#fff;border-radius:6px;padding:6px 22px 6px 8px;' +
+    'font:13px sans-serif;box-shadow:0 1px 4px rgba(0,0,0,.35);white-space:nowrap;pointer-events:auto';
+  el.innerHTML = best.html;   // 2D 팝업과 같은 내용(index.html이 이미 이스케이프함)
+  const x = document.createElement('button');
+  x.textContent = '×'; x.title = '닫기';
+  x.style.cssText = 'position:absolute;right:2px;top:1px;border:0;background:none;font-size:15px;cursor:pointer';
+  x.onclick = closePopup;
+  el.appendChild(x);
+  S.canvas.parentElement.appendChild(el);
+  const mk = best;
+  S.popup = {el, mk, pos: () => { const [mx, my] = toMerc(mk.lat, mk.lng);
+    return [mx - S.cam.x, my - S.cam.y, (heightAt(mx, my) + LIFT_M) * S.zScale]; }};
+  render();
+}
+function closePopup() { S?.popup?.el.remove(); if (S) S.popup = null; }
 
 // --- 타일 ---
 function tile(z, x, y, parent) {
@@ -305,12 +455,15 @@ function draw() {
   out.forEach((t, i) => inst.set([t.west - cam.x, t.north - cam.y, t.size, t.layer], i * 4));   // 상대 좌표: f32 떨림 방지
   gl.viewport(0, 0, S.canvas.width, S.canvas.height);
   gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
+  S.mvp = mvp;
   gl.useProgram(g.prog);
+  gl.bindVertexArray(g.vao);
   gl.uniformMatrix4fv(g.uMVP, false, mvp);
   gl.uniform1f(g.uZ, S.zScale);
   gl.bindBuffer(gl.ARRAY_BUFFER, g.inst);
   gl.bufferData(gl.ARRAY_BUFFER, inst, gl.DYNAMIC_DRAW);
   if (out.length) gl.drawElementsInstanced(gl.TRIANGLES, (GRID + 1) ** 2 * 6, gl.UNSIGNED_SHORT, 0, out.length);
+  drawOverlays();
   S.frames++;
   S.zs = out.reduce((a, t) => (a[t.z] = (a[t.z] || 0) + 1, a), {});
   if (!S.firstDone && out.length && !want.size && !S.inflight) {   // 고른 타일이 모두 도착한 첫 장면
@@ -324,7 +477,7 @@ function bindInput(canvas) {
   let drag = null;
   canvas.addEventListener('contextmenu', e => e.preventDefault());
   canvas.addEventListener('pointerdown', e => {
-    drag = {x: e.clientX, y: e.clientY, rot: e.button === 2 || e.ctrlKey};
+    drag = {x: e.clientX, y: e.clientY, sx: e.clientX, sy: e.clientY, rot: e.button === 2 || e.ctrlKey};
     canvas.setPointerCapture?.(e.pointerId);
   });
   canvas.addEventListener('pointermove', e => {
@@ -342,7 +495,13 @@ function bindInput(canvas) {
     }
     render();
   });
-  const up = () => { drag = null; };
+  const up = e => {   // 거의 안 움직인 왼쪽 클릭은 후보 고르기
+    if (drag && !drag.rot && e.type === 'pointerup' && Math.hypot(e.clientX - drag.sx, e.clientY - drag.sy) < 4) {
+      const r = canvas.getBoundingClientRect();
+      pick(e.clientX - r.left, e.clientY - r.top);
+    }
+    drag = null;
+  };
   canvas.addEventListener('pointerup', up); canvas.addEventListener('pointercancel', up);
   canvas.addEventListener('wheel', e => {
     e.preventDefault();
@@ -352,7 +511,7 @@ function bindInput(canvas) {
   }, {passive: false});
 }
 
-export async function enter({container, center, zoom, exaggeration = 1.5}) {
+export async function enter({container, center, zoom, plan = null, markers = [], exaggeration = 1.5}) {
   if (S) exit();
   const canvas = document.createElement('canvas');
   canvas.style.cssText = 'width:100%;height:100%;display:block;touch-action:none';
@@ -362,11 +521,18 @@ export async function enter({container, center, zoom, exaggeration = 1.5}) {
   const [cx, cy] = toMerc(center[0], center[1]);
   const dist = canvas.clientHeight * mpp(zoom) / 2 / Math.tan(FOV / 2) * 1.2;
   S = {canvas, gl, g: setup(gl), cache: new Map(), roots: [], free: Array.from({length: LAYERS}, (_, i) => LAYERS - 1 - i),
+    markers, cursor: null, popup: null, pts: null, mvp: null, routeOrigin: null, routeBox: null,
     raf: 0, frame: 0, frames: 0, loaded: 0, inflight: 0, firstDone: false, last: null, zs: {},
     exag: exaggeration, zScale: exaggeration / Math.cos(center[0] * Math.PI / 180),   // 메르카토르는 위도만큼 늘어난다
     cam: {x: cx, y: cy, az: 0, pitch: 55 * Math.PI / 180, dist: Math.max(dist, 2000)}};
   const [w, s, e, n] = BOUNDS, [x0, y0] = tileOf(...toMerc(n, w), ROOT_Z), [x1, y1] = tileOf(...toMerc(s, e), ROOT_Z);
   for (let y = y0; y <= y1; y++) for (let x = x0; x <= x1; x++) S.roots.push(tile(ROOT_Z, x, y, null));
+  buildRoute(plan);
+  if (S.routeBox) {   // 경로가 있으면 경로 전체가 보이게 (map3d.js의 fitBounds와 같은 역할)
+    const [x0, y0, x1, y1] = S.routeBox;
+    Object.assign(S.cam, {x: (x0 + x1) / 2, y: (y0 + y1) / 2,
+      dist: Math.max(x1 - x0, y1 - y0) / 2 / Math.tan(FOV / 2) * 1.2});
+  }
   const fit = () => {
     const r = window.devicePixelRatio || 1;
     canvas.width = Math.max(1, Math.round(canvas.clientWidth * r));
@@ -385,6 +551,7 @@ export function exit() {
   const r = {center: toLatLng(cam.x, cam.y),
     zoom: Math.log2(2 * HALF / 256 / (cam.dist / 1.2 * 2 * Math.tan(FOV / 2) / canvas.clientHeight))};
   for (const t of S.cache.values()) t.ctrl?.abort();
+  closePopup();
   S.ro.disconnect();
   if (S.raf) cancelAnimationFrame(S.raf);
   gl.getExtension('WEBGL_lose_context')?.loseContext();
@@ -399,11 +566,23 @@ export function setExaggeration(n) {
   render();
 }
 
-export function setPlan() {}       // B3에서 경로·후보
-export function showCursor() {}    // B3에서 고도 그래프 연동
+export function setPlan(plan, ms = []) {
+  if (!S) return;
+  closePopup();
+  S.markers = ms; buildRoute(plan);
+  render();
+}
+
+export function showCursor(lngLat) {   // 고도 그래프 위 마우스 위치 ([경도, 위도] 또는 null)
+  if (!S) return;
+  S.cursor = lngLat || null;
+  render();
+}
 export const getMap = () => null;
 // 디버그: 그린 타일 수, 건너뛴(컬링) 수, 확대 단계별 개수, 받는 중, 캐시
-export const stats = () => S && {frames: S.frames, ...S.last, zs: S.zs, inflight: S.inflight, loaded: S.loaded,
+export const stats = () => S && {frames: S.frames, routeVerts: S.g.route.n, points: S.pts?.length ?? 0, popup: !!S.popup, ...S.last, zs: S.zs, inflight: S.inflight, loaded: S.loaded,
   gpuTiles: [...S.cache.values()].filter(t => t.state === 2).length, freeLayers: S.free.length, cam: {...S.cam}};
+// 디버그: 후보의 화면 좌표 (점검 스크립트가 클릭 위치로 쓴다)
+export const markerScreen = () => S?.pts?.filter(q => q.mk).map(q => project(q.pos)) ?? [];
 // 디버그: 카메라를 바로 놓는다 (측정·점검용)
 export function setCamera(o) { if (S) { Object.assign(S.cam, o); render(); } }
