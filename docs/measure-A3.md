@@ -153,3 +153,42 @@ A안 실측과 기획서의 B안 목표를 나란히 적었다. A안 수치는 �
 {"scene":"대관령","firstFrameMs":[319,385,397,330,336],"firstFrameMedian":336,"frameP50":16.7,"frameP95":16.8,"frames":300,"idleRenders":0,"trailingRenders":1,"idleBaseP50":16.7,"idleBaseP95":16.8,"idleBaseRenders":0,"droppedFrames":0,"definition":"G7=frameP95<=idleBaseP95, G8=last-idle","idleWaitMs":10,"refreshMs":16.7,"pixelRatio":1.5,"renderer":"ANGLE (Intel, Intel(R) UHD Graphics (0x000046D1) Direct3D11 vs_5_0 ps_5_0, D3D11)","mapZoom":11,"firstEntryIncludesLoad":false},
 {"scene":"한반도 전체","firstFrameMs":[271,295,277,301,282],"firstFrameMedian":282,"frameP50":16.7,"frameP95":16.8,"frames":300,"idleRenders":0,"trailingRenders":1,"idleBaseP50":16.7,"idleBaseP95":16.8,"idleBaseRenders":0,"droppedFrames":0,"definition":"G7=frameP95<=idleBaseP95, G8=last-idle","idleWaitMs":11,"refreshMs":16.7,"pixelRatio":1.5,"renderer":"ANGLE (Intel, Intel(R) UHD Graphics (0x000046D1) Direct3D11 vs_5_0 ps_5_0, D3D11)","mapZoom":6.5,"firstEntryIncludesLoad":false}]
 ```
+
+## 8. B4 비교 측정: A안 대 B안 (2026-12-17)
+
+같은 PC, 같은 브라우저 창에서 `runMeasure()` 세 장면을 A안(`?debug=1`)과 B안(`?engine=b&debug=1`)으로 한 번씩 쟀다. 사용자가 직접 실행하고 콘솔 화면을 보냈다. 측정 정의는 7절과 같다.
+
+| 항목 | 내용 |
+| --- | --- |
+| GPU (renderer 원문) | `ANGLE (Intel, Intel(R) Iris(R) Xe Graphics (0x0000A7A0) Direct3D11 vs_5_0 ps_5_0, D3D11)` |
+| 화면 배율 / 주사 간격 | 2 / 8.3 ms (120Hz) |
+| 정지 기준선 | 두 안 모두 idleBaseP50 8.3 ms (창이 늦춰지지 않은 유효한 측정) |
+| B안 코드 | `dee3d74`. 콘솔에 `/dem16` 404가 남아 있어 범위 밖 요청을 거르는 `360d467` 이전 파일로 잰 것이다 |
+
+| 장면 | 첫 장면 중앙값 A / B (ms) | frameP95 A / B (ms) | 놓친 프레임 A / B | idleRenders A / B |
+| --- | --- | --- | --- | --- |
+| 대구 시내 | 208 / 512 | 8.6 / 8.6 | 0 / 1 | 0 / 0 |
+| 대관령 | 220 / 440 | 8.9 / 8.6 | 1 / 0 | 0 / 0 |
+| 한반도 전체 | 233 / 561 | 8.6 / 8.6 | 2 / 0 | 0 / 0 |
+
+- A안 한반도 전체 첫 회 23,555 ms는 바탕 타일을 처음 받은 값이다. 5회 중앙값에는 영향이 없다.
+- 움직일 때는 두 안 모두 120Hz 주사 간격에 붙어 차이가 없다.
+- 첫 장면은 B안이 2.1~2.5배 느리다. 기획서 B4 통과 기준(기준 장면 3개 모두에서 A3 수치보다 빠를 것)을 넘지 못했다.
+
+**B안 첫 장면이 느린 원인(코드로 확인, 측정은 아직)**
+- 쿼드트리가 부모 타일이 도착해야 자식을 요청한다. z6에서 z11까지 다섯 단계를 차례로 왕복하므로 첫 장면이 왕복 여러 번만큼 늦다.
+- 타일마다 바탕 지도 축소본 9장을 `createImageBitmap`으로 만든다.
+
+원문:
+
+```json
+{"A": [
+{"scene":"대구 시내","firstFrameMs":[410,553,206,208,200],"firstFrameMedian":208,"frameP50":8.3,"frameP95":8.6,"frames":601,"idleRenders":0,"trailingRenders":1,"idleBaseP50":8.3,"idleBaseP95":8.6,"idleBaseRenders":0,"droppedFrames":0,"idleWaitMs":15,"refreshMs":8.3,"pixelRatio":2,"mapZoom":11,"firstEntryIncludesLoad":true},
+{"scene":"대관령","firstFrameMs":[380,298,199,194,220],"firstFrameMedian":220,"frameP50":8.3,"frameP95":8.9,"frames":600,"idleRenders":0,"trailingRenders":1,"idleBaseP50":8.3,"idleBaseP95":8.9,"idleBaseRenders":0,"droppedFrames":1,"idleWaitMs":16,"refreshMs":8.3,"pixelRatio":2,"mapZoom":11,"firstEntryIncludesLoad":false},
+{"scene":"한반도 전체","firstFrameMs":[23555,277,182,233,174],"firstFrameMedian":233,"frameP50":8.3,"frameP95":8.6,"frames":203,"idleRenders":0,"trailingRenders":0,"idleBaseP50":8.3,"idleBaseP95":8.8,"idleBaseRenders":0,"droppedFrames":2,"idleWaitMs":69,"refreshMs":8.3,"pixelRatio":2,"mapZoom":6.5,"firstEntryIncludesLoad":false}],
+"B": [
+{"scene":"대구 시내","firstFrameMs":[692,739,512,392,426],"firstFrameMedian":512,"frameP50":8.3,"frameP95":8.6,"frames":600,"idleRenders":0,"trailingRenders":0,"idleBaseP50":8.3,"idleBaseP95":8.7,"idleBaseRenders":0,"droppedFrames":1,"idleWaitMs":5,"refreshMs":8.3,"pixelRatio":2,"mapZoom":11,"firstEntryIncludesLoad":true},
+{"scene":"대관령","firstFrameMs":[617,639,440,408,378],"firstFrameMedian":440,"frameP50":8.3,"frameP95":8.6,"frames":601,"idleRenders":0,"trailingRenders":0,"idleBaseP50":8.3,"idleBaseP95":8.8,"idleBaseRenders":0,"droppedFrames":0,"idleWaitMs":7,"refreshMs":8.3,"pixelRatio":2,"mapZoom":11,"firstEntryIncludesLoad":false},
+{"scene":"한반도 전체","firstFrameMs":[649,572,518,561,539],"firstFrameMedian":561,"frameP50":8.3,"frameP95":8.6,"frames":601,"idleRenders":0,"trailingRenders":0,"idleBaseP50":8.3,"idleBaseP95":8.9,"idleBaseRenders":0,"droppedFrames":0,"idleWaitMs":9,"refreshMs":8.3,"pixelRatio":2,"mapZoom":6.5,"firstEntryIncludesLoad":false}]}
+```
+(`definition`과 `renderer`는 모든 항목이 위 표와 같아 원문에서 뺐다.)
