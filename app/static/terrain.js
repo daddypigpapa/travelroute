@@ -984,6 +984,13 @@ export const getMap = () => S && (S.api ??= {
     render(); return this;
   },
 });
+// 화면 표시용: 줌(2D 지도와 같은 256px 기준, 2D↔3D 전환에 쓰는 값), 화면 중앙(카메라가 보는 지점)의 실제 m/화소, 기울기
+export function view() {
+  if (!S) return null;
+  const {cam, canvas} = S, [lat, lng] = toLatLng(cam.x, cam.y);
+  return {zoom: Math.log2(2 * HALF / 256 / (cam.dist / 1.2 * 2 * Math.tan(FOV / 2) / canvas.clientHeight)), lat, lng,
+    mpp: cam.dist * 2 * Math.tan(FOV / 2) / canvas.clientHeight * Math.cos(lat * Math.PI / 180), pitch: cam.pitch * 180 / Math.PI};
+}
 // 디버그: 그린 타일 수, 건너뛴(컬링) 수, 확대 단계별 개수, 받는 중, 캐시
 export const stats = () => S && {frames: S.frames, routeVerts: S.g.route.n, points: S.pts?.length ?? 0, popup: !!S.popup, level: S.level, prof: S.prof, tl: S.tl, uploads: S.uploads.length, ...S.last, zs: S.zs, inflight: S.inflight, loaded: S.loaded,
   gpuTiles: [...S.cache.values()].filter(t => t.state === 2).length, freeLayers: S.free.length,
