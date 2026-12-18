@@ -1,3 +1,4 @@
+import {tileItem, loadAdmin, famousAt, D3, FONT} from './labelrules.js';
 // B안 자체 지형 엔진 (WebGL2 직접 호출, 라이브러리 없음). map3d.js와 같은 함수를 내보낸다.
 // B1 뼈대 + B2 쿼드트리: z6 뿌리에서 내려가며 프러스텀 컬링(평면 마스크)과 화소 오차 LOD로 타일을 고르고,
 // 공유 격자(치마 포함) 하나로 인스턴싱 1회 그리기. 텍스처 배열 256층이 GPU 타일 캐시(LRU 교체)다.
@@ -811,26 +812,13 @@ function prefetchSoon() {
 // 쓰고, 지명은 서버 /labels(OpenFreeMap 벡터 타일의 점)에서 받아 2D 캔버스에 화면을 향해 같은 크기로 그린다.
 // 지명 타일 단계는 그 자리 바탕 타일보다 한 단계 거칠게(벡터 타일은 512px 기준). 산에 가린 지명은 숨기고,
 // 겹치면 중요한 것(도시 → 읍면 → 마을, 같은 종류는 rank가 작은 것)만 남긴다
-const LAB_V = 2;   // 지명 자료 형식이 바뀌면 올린다(브라우저가 하루 보관)
+const LAB_V = 3;   // 지명 자료 형식이 바뀌면 올린다(브라우저가 하루 보관)
 const LAB_MAX_Z = 14, LAB_INFLIGHT = 4, LAB_MAX = 150, HIDE_PER_FRAME = 20, HIDE_EVERY = 4;
-const LAB_KIND = {country: 0, ocean: 0, state: 1, province: 1, sea: 1, city: 2, town: 3, island: 4, village: 5, suburb: 5,
-  peak: 6, volcano: 6, lake: 6, bay: 6, saddle: 7, hamlet: 8, quarter: 8, neighbourhood: 9, isolated_dwelling: 9, borough: 4, road: 7};
-const LAB_STYLE = {   // [글자 크기 px, 굵기, 색]
-  state: [15, 700, '#444'], province: [15, 700, '#444'], country: [16, 700, '#444'], sea: [14, 400, '#2b6a99'], ocean: [14, 400, '#2b6a99'],
-  city: [15, 700, '#222'], town: [13, 600, '#333'], island: [12, 600, '#333'], village: [12, 400, '#333'], suburb: [12, 400, '#333'],
-  peak: [11, 400, '#6b4423'], volcano: [11, 400, '#6b4423'], saddle: [11, 400, '#6b4423'],
-  lake: [12, 400, '#2b6a99'], bay: [12, 400, '#2b6a99'], hamlet: [11, 400, '#555'], quarter: [11, 400, '#555'],
-  neighbourhood: [11, 400, '#555'], isolated_dwelling: [11, 400, '#555'], borough: [13, 600, '#333'], road: [11, 400, '#5a5a5a']};
-// 행정 단위·도로명은 종류보다 이것을 따른다
-const ADMIN_STYLE = {gu: [13, 600, '#333'], em: [13, 600, '#333'], ri: [12, 400, '#333'], dong: [12, 400, '#444'], hamlet: [11, 400, '#555']};
-// 이 줌부터 보인다. 줌은 그 지명 자리의 줌: 화면 중앙 줌(우하단 표시)에서 카메라와의 거리가 중앙의 2배면 1 낮게, 절반이면 1 높게.
-// 도의 읍·면 11, 리 13. 광역·특별시·세종(m)의 구 12, 읍·면 14, 리 15. 동 15, 자연마을 16(구는 도의 일반구도 같게)
-// 도로명은 이름 끝으로만 나눈다: ~대로 13, ~로 14, ~길 17
-const minZoom = d => d.w ? {daero: 13, ro: 14, gil: 17}[d.w]
-  : d.a === 'em' ? (d.m ? 14 : 11) : d.a === 'ri' ? (d.m ? 15 : 13)
-  : d.a === 'gu' ? 12 : d.a === 'dong' ? 15 : d.a === 'hamlet' ? 16 : 0;
+const LAB_STYLE = {peak: [11, 400, '#6b4423']};
+const xyOf = d => { const [x, y] = toMerc(d.lat, d.lng); return {x, y}; };
+// 지명 규칙(보이기 시작하는 줌, 줄임·정식 이름, 글자 모양, 자리 다툼 순서)은 labelrules.js에 2D 줌 기준으로 모여 있다.
+// 3D는 그 자리의 줌(화면 중앙 줌에서 카메라와의 거리가 중앙의 2배면 1 낮게)에서 D3(1)을 빼 2D 줌으로 보고 적용한다
 const ROAD_GAP = 250;   // 같은 도로명은 화면에서 이만큼(px) 떨어져야 다시 쓴다
-const FONT = '"Malgun Gothic", "Apple SD Gothic Neo", sans-serif';
 
 // 산 표시: 지명 타일의 봉우리는 쓰지 않고, 줌에 따라
 //   9 미만: 10대 명산만, 9~10: 100대 명산만(산림청 2002, /static/famous_peaks.json),
@@ -903,12 +891,7 @@ async function loadLabels(l) {
     const r = await fetch(`/labels/${l.z}/${l.x}/${l.y}.json?v=${LAB_V}`);
     const items = r.ok ? await r.json() : [];
     if (S !== me) return;
-    l.items = items.map(d => {
-      const [x, y] = toMerc(d.lat, d.lng), st = ADMIN_STYLE[d.a] ?? LAB_STYLE[d.k];
-      return {...d, x, y, id: `${d.n}@${d.lat.toFixed(3)},${d.lng.toFixed(3)}`, st,
-        pri: LAB_KIND[d.k] * 1000 + (d.k === 'peak' ? 500 - Math.min(499, (d.e ?? 0) / 4) : d.r),
-        text: d.k === 'peak' && d.e ? `${d.n} ${d.e}m` : d.n, zmin: minZoom(d)};
-    });
+    l.items = items.map(d => { const [x, y] = toMerc(d.lat, d.lng); return {...tileItem(d), x, y}; });
     l.state = 2;
   } catch (e) {
     if (S === me) l.state = 0;
@@ -947,6 +930,7 @@ function drawLabels(out, eye) {
   const zc = zoomNow(), R = radiusKm(zc), [clat, clng] = toLatLng(S.cam.x, S.cam.y);
   if (CIRCLE && R) drawCircle(ctx, R, clat);
   if (!S.famous) loadFamous().then(list => { if (S && !S.famous) { S.famous = list; render(); } });
+  if (!S.admin) loadAdmin().then(list => { if (S && !S.admin) { S.admin = list.map(d => ({...d, ...xyOf(d)})); render(); } });
   if (R) nearPeaks(R, clat, clng);
   // 그린 바탕 타일마다 지명 타일 하나(한 단계 거칠게). 아직 없으면 받아 오고, 그동안은 받아 둔 조상 타일로 대신
   const use = new Set(), want = [];
@@ -960,7 +944,7 @@ function drawLabels(out, eye) {
   const seen = new Set(), cand = [];
   for (const l of use) for (const d of l.items) if (d.k !== 'peak' && !seen.has(d.id)) { seen.add(d.id); cand.push(d); }
   const fam = S.famous ?? [];
-  cand.push(...(zc < 9 ? fam.filter(p => p.top10) : fam));
+  cand.push(...(S.admin ?? []), ...famousAt(fam, zc - D3));
   if (R && S.near?.R === R) {   // 받은 뒤 중심이 조금 움직였어도 지금 중심 반경 안의 것만
     const k = Math.cos(clat * Math.PI / 180);
     cand.push(...S.near.items.filter(p => Math.hypot(p.x - S.cam.x, p.y - S.cam.y) * k <= R * 1000));
@@ -975,7 +959,9 @@ function drawLabels(out, eye) {
     const p = [d.x - S.cam.x, d.y - S.cam.y, (d.gh + 2) * S.zScale];
     const de = Math.hypot(p[0] - eye[0], p[1] - eye[1], p[2] - eye[2]);
     if (de > far) { d.why = 'far'; continue; }
-    if (d.zmin && zc - Math.log2(de / S.cam.dist) < d.zmin) continue;   // 그 자리 줌이 모자라면 아직 안 보인다
+    const zl = zc - Math.log2(de / S.cam.dist) - D3;   // 그 자리의 줌(2D 기준)
+    if (d.zmin && zl < d.zmin) continue;   // 그 자리 줌이 모자라면 아직 안 보인다
+    if (d.textAt) { const t = d.textAt(zl); if (t !== d.text) { d.text = t; d.spr = d.sprT = null; } }   // 줄임 ↔ 정식
     const s = project(p);
     if (!s || s[0] < -50 || s[0] > W + 50 || s[1] < 0 || s[1] > H + 20) { d.why = 'off'; continue; }
     if (d.spr?.dpr !== dpr) d.spr = sprite(d, dpr);

@@ -81,7 +81,6 @@ def fetch_base(z, x, y):
 
 
 def fetch_labels(z, x, y):
-    labels.REGION_DB = TILE_DIR / "region.sqlite"   # 지명이 광역·특별시·세종인지(카카오에 물은 결과, 영구 보관)
     return labels.to_json(labels.labels_of(ofm_pbf(z, x, y), z, x, y)).encode("utf-8")
 
 
@@ -161,7 +160,7 @@ def base_tile(z: int, x: int, y: int):
 def label_tile(z: int, x: int, y: int):
     if not (0 <= z <= labels.LABEL_MAX_Z and 0 <= x < 2 ** z and 0 <= y < 2 ** z):
         raise HTTPException(404, "타일 범위 밖")
-    p = _disk_cached(TILE_DIR / "labels" / str(z) / str(x) / f"{y}.json", lambda: fetch_labels(z, x, y))
+    p = _disk_cached(TILE_DIR / "labels2" / str(z) / str(x) / f"{y}.json", lambda: fetch_labels(z, x, y))
     return FileResponse(p, media_type="application/json", headers={"Cache-Control": "public, max-age=86400"})
 
 

@@ -6,7 +6,6 @@
 """
 import json
 import math
-import sqlite3
 import struct
 import threading
 import time
@@ -14,7 +13,7 @@ from concurrent.futures import ThreadPoolExecutor
 
 import httpx
 
-from . import net, providers
+from . import localtiles, net, providers
 
 TILEJSON = "https://tiles.openfreemap.org/planet"
 LABEL_MAX_Z = 14                     # OpenFreeMap 벡터 타일의 가장 세밀한 단계
@@ -182,82 +181,6 @@ def road_of(name):
     return None
 
 
-# --- 도(道)인가 광역·특별시·세종인가: 읍면·리를 표시하는 줌이 다르다 ----------------------------------
-# 광역·특별시·세종의 넉넉한 범위(남, 서, 북, 동). 이 밖은 모두 도라서 묻지 않는다.
-# 안쪽 점만 카카오 좌표→행정구역 API로 시도를 묻고 디스크(REGION_DB)에 영구 보관한다
-METRO_BOXES = [
-    (37.38, 126.70, 37.75, 127.25),   # 서울
-    (34.85, 128.70, 35.45, 129.35),   # 부산
-    (35.55, 128.30, 36.40, 128.90),   # 대구(군위 포함)
-    (36.90, 124.50, 38.05, 126.85),   # 인천(강화·옹진 섬 포함)
-    (35.00, 126.60, 35.30, 127.05),   # 광주
-    (36.15, 127.20, 36.55, 127.60),   # 대전
-    (35.30, 128.90, 35.75, 129.50),   # 울산
-    (36.38, 127.10, 36.76, 127.45),   # 세종
-]
-REGION_DB = None   # main이 정한다(tile_cache/region.sqlite)
-_region_lock = threading.Lock()
-
-
-def _in_metro_box(lat, lng):
-    return any(s <= lat <= n and w <= lng <= e for s, w, n, e in METRO_BOXES)
-
-
-def kakao_sido(lat, lng):
-    r = httpx.get("https://dapi.kakao.com/v2/local/geo/coord2regioncode.json", params={"x": lng, "y": lat},
-                  headers=providers._kakao_headers(), timeout=10, verify=providers._VERIFY)
-    r.raise_for_status()
-    docs = r.json().get("documents") or []
-    return docs[0]["region_1depth_name"] if docs else ""
-
-
-region_lookup = kakao_sido   # 시험에서 바꿔 끼운다
-
-
-def _db():
-    REGION_DB.parent.mkdir(parents=True, exist_ok=True)
-    c = sqlite3.connect(REGION_DB, timeout=30)
-    c.execute("CREATE TABLE IF NOT EXISTS sido (k TEXT PRIMARY KEY, name TEXT)")
-    return c
-
-
-def metro_flags(points):
-    """[(lat, lng)] → [True(광역·특별시·세종) | False(도)]. 범위 밖은 바로 False, 안쪽은 캐시 또는 카카오.
-    키가 없거나 묻기에 실패한 점은 도로 본다(저장하지 않아 다음에 다시 묻는다)."""
-    keys = [f"{lat:.4f},{lng:.4f}" if _in_metro_box(lat, lng) else None for lat, lng in points]
-    ask = sorted({k for k in keys if k})
-    names = {}
-    if ask and REGION_DB:
-        with _region_lock:
-            c = _db()
-            try:
-                for i in range(0, len(ask), 500):
-                    chunk = ask[i:i + 500]
-                    names.update(c.execute(f"SELECT k, name FROM sido WHERE k IN ({','.join('?' * len(chunk))})", chunk))
-            finally:
-                c.close()
-        miss = [k for k in ask if k not in names]
-        if miss:
-            def one(k):
-                try:
-                    return k, region_lookup(*map(float, k.split(",")))
-                except (providers.MissingKey, httpx.HTTPError, KeyError, ValueError):
-                    return k, None
-            with ThreadPoolExecutor(8) as ex:
-                got = [(k, n) for k, n in ex.map(one, miss) if n is not None]
-            names.update(got)
-            if got:
-                with _region_lock:
-                    c = _db()
-                    try:
-                        c.executemany("INSERT OR REPLACE INTO sido VALUES (?, ?)", got)
-                        c.commit()
-                    finally:
-                        c.close()
-    metro = lambda n: bool(n) and n.endswith(("광역시", "특별시", "특별자치시"))
-    return [bool(k) and metro(names.get(k, "")) for k in keys]
-
-
 def _road_point(parts):
     """가장 긴 조각의 길이 중간 지점과 그 조각 길이(타일 단위)."""
     best, blen = None, -1.0
@@ -353,10 +276,24 @@ def peaks_near(lat, lng, r_km, n, get_pbf):
     return kept[:n]
 
 
+# 도·시·구 이름은 원자료 점을 쓰지 않는다: 군 점이 없고 구가 광역시 자치구와 시의 행정구로 섞여 있어서,
+# 행정구역 목록(app/static/admin.json, scripts/build_admin.py)을 브라우저가 따로 쓴다
+SKIP = {"country", "state", "province", "city", "borough"}
+
+
+def _korea(z, x, y):
+    """타일 안 점이 남한인지 가리는 함수. 남한 밖 지명(북한·중국·일본)은 내지 않는다(이웃 나라는 admin.json의 고정 지명만).
+    경계 자료가 없으면(시험) 모두 남한으로 본다"""
+    if not localtiles.POLY or not localtiles.POLY.exists() or localtiles.covers(z, x, y):
+        return lambda lat, lng: True
+    return lambda lat, lng: localtiles.inside(lng, lat)
+
+
 def labels_of(pbf, z, x, y):
-    """[{n: 이름, k: 종류, r: 순위, lat, lng, e: 고도(봉우리), a: 행정 단위, m: 광역시 여부, w: 도로명 종류}]
-    우선순위 순서. 한글 이름이 있으면 그것을 쓴다. 도로명은 이름마다 타일 안에서 가장 긴 조각의 가운데 한 곳."""
-    out, roads = [], {}
+    """[{n: 이름, k: 종류, r: 순위, lat, lng, e: 고도(봉우리), a: 행정 단위, w: 도로명 종류}]
+    우선순위 순서. 한글 이름이 있으면 그것을 쓴다. 도로명은 이름마다 타일 안에서 가장 긴 조각의 가운데 한 곳.
+    남한 안의 것만, 도·시·구 이름은 빼고."""
+    out, roads, korea = [], {}, _korea(z, x, y)
     for layer, rows in decode(pbf).items():
         if layer == "transportation_name":
             for p, parts in rows:
@@ -378,9 +315,11 @@ def labels_of(pbf, z, x, y):
             if not name:
                 continue
             kind = "peak" if layer == "mountain_peak" else p.get("class", "")
-            if kind not in KIND:
+            if kind not in KIND or kind in SKIP or admin_of(kind, name) == "gu":
                 continue
             lat, lng = _lnglat(z, x, y, u, v)
+            if layer != "water_name" and not korea(lat, lng):
+                continue
             d = {"n": name, "k": kind, "r": int(p.get("rank") or 0), "lat": lat, "lng": lng}
             if layer == "mountain_peak" and p.get("ele") is not None:
                 d["e"] = int(p["ele"])
@@ -390,11 +329,8 @@ def labels_of(pbf, z, x, y):
             out.append(d)
     for name, (_, (kind, u, v)) in roads.items():
         lat, lng = _lnglat(z, x, y, u, v)
-        out.append({"n": name, "k": "road", "r": 0, "lat": lat, "lng": lng, "w": kind})
-    need = [d for d in out if d.get("a") in ("em", "ri")]   # 줌 규칙이 도와 광역시에서 다른 것만 묻는다
-    for d, m in zip(need, metro_flags([(d["lat"], d["lng"]) for d in need])):
-        if m:
-            d["m"] = 1
+        if korea(lat, lng):
+            out.append({"n": name, "k": "road", "r": 0, "lat": lat, "lng": lng, "w": kind})
     out.sort(key=lambda d: (KIND[d["k"]], d["r"], -d.get("e", 0)))
     return out
 

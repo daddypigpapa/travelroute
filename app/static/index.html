@@ -19,7 +19,6 @@
   #hw[aria-pressed="true"] { background: #fce7ec; border-color: #c8385a; color: #9f1239; }
   #ring[aria-pressed="true"] { background: #fee2e2; border-color: #dc2626; color: #b91c1c; }
   #profile { height: 120px; border-top: 1px solid #ddd; box-sizing: border-box; }
-  .country { color: #8d7b93; font-size: 15px; white-space: nowrap; }
   fieldset { border: 1px solid #ddd; border-radius: 6px; margin: 0 0 10px; padding: 8px; }
   legend { font-weight: 600; }
   label { display: flex; justify-content: space-between; gap: 8px; margin: 3px 0; }
@@ -121,12 +120,14 @@
 // preferCanvas: 경로선(수천 점)·후보 마커를 SVG 대신 캔버스 한 장에 그려 이동·확대가 가볍다
 const map = L.map('map', {minZoom: 6, preferCanvas: true,
   maxBounds: [[24, 108], [48, 149]], maxBoundsViscosity: 1}).setView([36.3, 128.0], 7);
-// 타일은 우리 서버(/tiles)가 OSM에서 한 번 받아 디스크에 보관한 것을 준다 → 두 번째부터 즉시
-// 상세 타일은 대한민국 범위만 받고, 이웃 나라는 지명 없는 윤곽으로 그린다
-L.tileLayer('/tiles/{z}/{x}/{y}.png', {bounds: [[33.0, 124.5], [38.7, 131.0]], maxZoom: 19,
+// 바탕은 3D와 같은 글자 없는 자체 지도(/base, 서버가 벡터 타일에서 그려 디스크에 보관). 지명은 labels2d.js가
+// labelrules.js 규칙대로 골라 그린다(전에는 OSM 표준 지도 그림이라 글자가 박혀 있어 고를 수 없었다).
+// 상세 타일은 대한민국 범위만(독도까지), 이웃 나라는 지명 없는 윤곽으로 그린다
+L.tileLayer('/base/{z}/{x}/{y}.png?v=2', {   // v: 3D(terrain.js BASE_V)와 같은 판. 바탕 그림이 바뀌면 함께 올린다
+  bounds: [[33.0, 124.5], [38.7, 132.0]], maxZoom: 19, maxNativeZoom: 18,
   updateWhenZooming: false,   // 확대 애니메이션 중에는 타일을 요청하지 않고 끝난 뒤 한 번만
   keepBuffer: 4,              // 화면 밖 타일을 넉넉히 남겨 되돌아올 때 다시 받지 않는다
-  attribution: '© OpenStreetMap, Natural Earth'}).addTo(map);
+  attribution: '© OpenStreetMap contributors, OpenFreeMap © OpenMapTiles, Natural Earth'}).addTo(map);
 map.createPane('under').style.zIndex = 150;   // 타일 아래: 북한·중국 등 (휴전선 부근 상세 타일을 가리지 않게)
 map.createPane('over').style.zIndex = 250;    // 타일 위: 일본 (범위 안에 걸친 규슈 지명을 덮는다)
 const under = L.canvas({pane: 'under'}), over = L.canvas({pane: 'over'});
@@ -140,10 +141,10 @@ async function drawNeighbors() {
   L.polygon([[36.2, 136], [36.2, 131.4], [34.85, 129.35], [34.1, 128.9], [31, 127.6], [31, 136]],
     {renderer: over, interactive: false, stroke: false, fillColor: '#aad3df', fillOpacity: 1}).addTo(map);
   draw(['392'], over);                               // 일본
-  for (const [name, at] of [['중국', [36.4, 118]], ['북한', [41.5, 127.8]], ['일본', [35.3, 134]]])
-    L.marker(at, {interactive: false, icon: L.divIcon({className: 'country', html: name, iconSize: null})}).addTo(map);
 }
 drawNeighbors();
+// 지명: 나라 이름은 '북한'만(admin.json), 중국 쪽은 없음, 일본은 대마도·후쿠오카만
+import('/static/labels2d.js').then(m => { window.labels2d = m.initLabels2d(map); });
 window.map2d = map;
 const layer = L.layerGroup().addTo(map);
 let presets = {};

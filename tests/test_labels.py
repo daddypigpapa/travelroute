@@ -1,6 +1,7 @@
 """3D 지명: 벡터 타일 해독과 /labels·/base 경로. 외부 요청은 가짜로 바꾼다."""
 import io
 import json
+from pathlib import Path
 
 import httpx
 from PIL import Image
@@ -60,11 +61,23 @@ def sample_tile():
 
 def test_decode_points_korean_names_priority():
     out = labels.labels_of(sample_tile(), 12, 3511, 1579)
-    assert [d["n"] for d in out] == ["강릉시", "향호리", "천마봉"]   # 도시 → 마을 → 봉우리 순
-    assert out[0]["k"] == "city" and out[0]["r"] == 7
-    assert out[2]["e"] == 120 and out[2]["k"] == "peak"
-    n = 2 ** 12   # 강릉시는 타일 가운데 x, 위에서 1/4
-    assert abs(out[0]["lng"] - ((3511 + 0.5) / n * 360 - 180)) < 1e-5
+    # 도·시·구 이름(강릉시)은 admin.json이 따로 맡아 빠진다. 마을 → 봉우리 순
+    assert [d["n"] for d in out] == ["향호리", "천마봉"]
+    assert out[1]["e"] == 120 and out[1]["k"] == "peak"
+    n = 2 ** 12   # 천마봉은 타일 왼쪽 1/4, 위에서 3/4
+    assert abs(out[1]["lng"] - ((3511 + 0.25) / n * 360 - 180)) < 1e-5
+
+
+def test_labels_outside_south_korea_are_dropped(monkeypatch):
+    # 경계 자료가 있으면 남한 밖 점은 빠진다(이웃 나라는 admin.json 고정 지명만)
+    from app import localtiles
+    monkeypatch.setattr(localtiles, "POLY", main.localtiles.POLY)
+    if not (localtiles.POLY and localtiles.POLY.exists()):
+        import pytest
+        pytest.skip("남한 경계 파일 없음")
+    monkeypatch.setattr(localtiles, "inside", lambda lng, lat: False)
+    monkeypatch.setattr(localtiles, "covers", lambda z, x, y: False)
+    assert labels.labels_of(sample_tile(), 12, 3511, 1579) == []
 
 
 def test_label_and_base_routes_cache(monkeypatch, tmp_path):
@@ -73,7 +86,7 @@ def test_label_and_base_routes_cache(monkeypatch, tmp_path):
     monkeypatch.setattr(labels, "fetch_pbf", lambda z, x, y: calls.append((z, x, y)) or sample_tile())
     c = TestClient(main.app)
     r = c.get("/labels/12/3511/1579.json")
-    assert r.status_code == 200 and json.loads(r.content)[0]["n"] == "강릉시"
+    assert r.status_code == 200 and json.loads(r.content)[0]["n"] == "향호리"
     c.get("/labels/12/3511/1579.json")
     assert calls == [(12, 3511, 1579)]                    # 두 번째는 디스크에서
     assert c.get("/labels/15/0/0.json").status_code == 404  # 벡터 타일은 z14까지
@@ -105,26 +118,7 @@ def test_admin_and_road_kinds_by_name():
     assert [labels.road_of(n) for n in ("중앙대로", "동성로", "대봉로47길", "금호분기점")] == ["daero", "ro", "gil", None]
 
 
-def test_metro_flags_ask_only_inside_metro_boxes_and_cache(monkeypatch, tmp_path):
-    monkeypatch.setattr(labels, "REGION_DB", tmp_path / "region.sqlite")
-    asked = []
-    def fake(lat, lng):
-        asked.append((lat, lng))
-        return "대구광역시" if lng < 128.47 else "경상북도"
-    monkeypatch.setattr(labels, "region_lookup", fake)
-    pts = [(35.6900, 128.4500), (35.7000, 128.4800), (37.8000, 128.9000)]   # 달성, 경북(범위 안), 강릉(범위 밖)
-    assert labels.metro_flags(pts) == [True, False, False]
-    assert len(asked) == 2                       # 범위 밖(강릉)은 묻지 않는다
-    assert labels.metro_flags(pts) == [True, False, False]
-    assert len(asked) == 2                       # 두 번째는 디스크 캐시
-    def fail(lat, lng):
-        raise labels.providers.MissingKey("kakao_rest_api")
-    monkeypatch.setattr(labels, "region_lookup", fail)
-    assert labels.metro_flags([(35.80, 128.55)]) == [False]   # 키가 없으면 도로 본다
-
-
 def test_road_names_one_point_per_name(monkeypatch, tmp_path):
-    monkeypatch.setattr(labels, "REGION_DB", tmp_path / "region.sqlite")
     keys = ["name:ko", "class"]
     roads = _layer("transportation_name", keys, ["중앙대로", "minor", "금호분기점"],
                    [([0, 0, 1, 1], 2, 0, 0), ([0, 0, 1, 1], 2, 0, 0), ([0, 2, 1, 1], 2, 0, 0)])
@@ -169,3 +163,16 @@ def test_famous_peaks_file():
         ["지리산", "설악산", "북한산", "한라산", "소백산", "덕유산", "속리산", "태백산", "주왕산", "계룡산"])
     assert "백운산(광양)" in names and "백운산(포천)" in names and "백운산" not in names
     assert next(p for p in peaks if p["n"] == "지리산")["e"] == 1915   # 통영 지리산은 빠졌다
+
+
+def test_admin_list_matches_rules():
+    # 행정구역 목록(scripts/build_admin.py): 시도 16(전남광주 통합), 경기도에서 줌 8에 보이는 시는 7곳뿐, 이웃 나라 고정 지명
+    items = json.loads((Path(main.__file__).parent / "static" / "admin.json").read_text(encoding="utf-8"))["items"]
+    by = lambda t: [d for d in items if d["t"] == t]
+    assert len(by("sido")) == 16 and {"서울", "부산", "대구", "제주"} == {d["s"] for d in by("sido") if d.get("z6")}
+    gg8 = {d["n"] for d in by("si") if d["sido"] == "경기도" and d.get("z8")}
+    assert gg8 == {"성남시", "수원시", "파주시", "안산시", "화성시", "이천시", "의정부시"}
+    assert {d["n"] for d in items if d["t"] in ("nk", "nkc", "jp", "dokdo")} == {"북한", "평양시", "개성시", "해주시", "대마도", "후쿠오카", "독도"}
+    assert any(d["n"] == "기장군" and d.get("m") for d in by("gun"))          # 광역시의 군
+    assert any(d["n"] == "장안구" and d["si"] == "수원시" for d in by("hgu"))  # 시의 행정구
+    assert len({(d["t"], d["sido"], d["n"], d.get("si")) for d in items if "sido" in d}) == len([d for d in items if "sido" in d])
