@@ -155,6 +155,11 @@ const toLatLng = (x, y) => [(2 * Math.atan(Math.exp(y / R)) - Math.PI / 2) * 180
 const tileSize = z => 2 * HALF / 2 ** z;
 const tileOf = (x, y, z) => [Math.floor((x + HALF) / tileSize(z)), Math.floor((HALF - y) / tileSize(z))];
 const mpp = zoom => 2 * HALF / (256 * 2 ** zoom);   // 2D 지도 확대 단계의 화소당 m
+// 줌은 2D처럼 늘 정수다. 줌 z일 때 화면 중앙 축척이 2D와 같아지는 카메라 거리, 그 반대, 갈 수 있는 정수 줌의 범위
+const distOf = (z, h) => h * mpp(z) / 2 / Math.tan(FOV / 2);
+const zoomOfDist = (d, h) => Math.log2(2 * HALF / 256 / (d * 2 * Math.tan(FOV / 2) / h));
+const zoomRange = h => [Math.ceil(zoomOfDist(3e6, h) - 1e-6), Math.floor(zoomOfDist(MIN_DIST, h) + 1e-6)];
+const clampZoom = (z, h) => { const [a, b] = zoomRange(h); return Math.min(b, Math.max(a, z)); };
 
 let S = null;   // 현재 장면. exit에서 null
 
@@ -1009,13 +1014,22 @@ function bindInput(canvas) {
     drag = null;
   };
   canvas.addEventListener('pointerup', up); canvas.addEventListener('pointercancel', up);
+  const wheel = {acc: 0, t: 0};
   canvas.addEventListener('wheel', e => {
     e.preventDefault();
     if (!S) return;
     S.inertia = null;
+    // 2D(Leaflet)처럼 정수 단계로: 마우스 휠 한 칸(약 100)이 1단계, 터치패드의 잔 움직임은 60씩 모아 1단계.
+    // 잠시(0.3초) 쉬거나 방향이 바뀌면 모은 양을 버린다. 확대 도중 더 굴리면 가던 단계에서 이어 간다
+    const now = performance.now(), dy = e.deltaY * (e.deltaMode === 1 ? 33 : e.deltaMode === 2 ? 800 : 1);
+    if (now - wheel.t > 300 || Math.sign(dy) !== Math.sign(wheel.acc)) wheel.acc = 0;
+    wheel.t = now; wheel.acc += dy;
+    if (Math.abs(wheel.acc) < 60) return;
+    const h = canvas.clientHeight, step = wheel.acc > 0 ? -1 : 1; wheel.acc = 0;
+    const cur = Math.round(zoomOfDist(S.zoom?.target ?? S.cam.dist, h)), z = clampZoom(cur + step, h);
+    if (z === cur) return;
     const r = canvas.getBoundingClientRect();
-    S.zoom = {target: Math.min(3e6, Math.max(MIN_DIST, (S.zoom?.target ?? S.cam.dist) * Math.exp(e.deltaY * 0.002))),
-      px: e.clientX - r.left - r.width / 2, py: e.clientY - r.top - r.height / 2, t: performance.now()};
+    S.zoom = {target: distOf(z, h), px: e.clientX - r.left - r.width / 2, py: e.clientY - r.top - r.height / 2, t: now};
     render();
   }, {passive: false});
 }
@@ -1050,7 +1064,8 @@ export async function enter({container, center, zoom, plan = null, markers = [],
   const [cx, cy] = toMerc(center[0], center[1]);
   // 화면 중앙의 축척(m/화소)이 2D의 같은 줌과 같게. 전에는 1.2배 멀리 두고 줌 숫자에서만 1.2를 빼, 같은 "줌 12"인데
   // 3D가 실제로는 0.26단계 멀었고 축척 막대와도 맞지 않았다
-  const dist = canvas.clientHeight * mpp(zoom) / 2 / Math.tan(FOV / 2);
+  // 들어올 때 가까이는 거리 2000m(그보다 가까우면 첫 장면이 늦다)까지만: 그 안쪽 가장 가까운 정수 줌으로
+  const H = canvas.clientHeight, dist = distOf(Math.min(clampZoom(Math.round(zoom), H), Math.floor(zoomOfDist(2000, H))), H);
   S = {canvas, gl, g: p.g, cache: new Map(), roots: [], free: Array.from({length: BASE_LAYERS}, (_, i) => BASE_LAYERS - 1 - i),
     elev: new Map(), efree: Array.from({length: LAYERS - 1}, (_, i) => LAYERS - 1 - i),   // 고도 층 0은 늘 0(ZERO_LAYER)
     markers, cursor: null, popup: null, pts: null, mvp: null, routeOrigin: null, routeBox: null,
@@ -1059,7 +1074,7 @@ export async function enter({container, center, zoom, plan = null, markers = [],
     uploads: [], anim: null, inertia: null, level: 0, costs: [], lastDraw: null, ev: {}, api: null,
     tq: gl.getExtension('EXT_disjoint_timer_query_webgl2'), queries: [], q: null, gpuMs: null,
     exag: exaggeration, zScale: exaggeration / Math.cos(center[0] * Math.PI / 180),   // 메르카토르는 위도만큼 늘어난다
-    cam: {x: cx, y: cy, az: 0, pitch: 55 * Math.PI / 180, dist: Math.max(dist, 2000)}, zoom: null, view: null, basis: null,
+    cam: {x: cx, y: cy, az: 0, pitch: 55 * Math.PI / 180, dist}, zoom: null, h: H, view: null, basis: null,
     lab: Object.assign(new Map(), {canvas: p.lab, ctx: p.lab.getContext('2d'), shown: 0}), labInflight: 0, elevV: 0, famous: null, near: null, nearBusy: false};
   const [w, s, e, n] = BOUNDS, [x0, y0] = tileOf(...toMerc(n, w), ROOT_Z), [x1, y1] = tileOf(...toMerc(s, e), ROOT_Z);
   for (let y = y0; y <= y1; y++) for (let x = x0; x <= x1; x++) S.roots.push(tile(ROOT_Z, x, y, null));
@@ -1067,12 +1082,17 @@ export async function enter({container, center, zoom, plan = null, markers = [],
   if (S.routeBox) {   // 경로가 있으면 경로 전체가 보이게 (map3d.js의 fitBounds와 같은 역할)
     const [x0, y0, x1, y1] = S.routeBox;
     Object.assign(S.cam, {x: (x0 + x1) / 2, y: (y0 + y1) / 2,
-      dist: Math.max(x1 - x0, y1 - y0) / 2 / Math.tan(FOV / 2) * 1.2});
+      // 경로 전체가 들어가는 거리(여백 1.2배)보다 멀거나 같은 정수 줌
+      dist: distOf(clampZoom(Math.floor(zoomOfDist(Math.max(x1 - x0, y1 - y0) / 2 / Math.tan(FOV / 2) * 1.2, H)), H), H)});
   }
   const fit = S.fit = () => {
     const r = S?.level >= 1 ? 1 : window.devicePixelRatio || 1;
     canvas.width = Math.max(1, Math.round(canvas.clientWidth * r));
     canvas.height = Math.max(1, Math.round(canvas.clientHeight * r));
+    // 창 높이가 바뀌면 같은 거리라도 줌 숫자가 소수가 된다 → 거리를 같은 비율로 바꿔 줌을 지킨다
+    const h = canvas.clientHeight;
+    if (h && S.h && h !== S.h) { S.cam.dist *= h / S.h; if (S.zoom) S.zoom.target *= h / S.h; }
+    if (h) S.h = h;
     render();
   };
   S.ro = new ResizeObserver(fit); S.ro.observe(canvas); fit();
@@ -1084,7 +1104,7 @@ export function exit() {
   if (!S) return null;
   const {cam, canvas, gl} = S;
   const r = {center: toLatLng(cam.x, cam.y),
-    zoom: Math.log2(2 * HALF / 256 / (cam.dist * 2 * Math.tan(FOV / 2) / canvas.clientHeight))};
+    zoom: Math.round(zoomOfDist(S.zoom?.target ?? cam.dist, canvas.clientHeight))};   // 늘 정수(확대 도중이면 가던 단계)
   for (const c of [S.cache, S.elev]) for (const t of c.values()) t.ctrl?.abort();
   for (const u of S.uploads) u.mips?.forEach(b => b.close());
   closePopup();
