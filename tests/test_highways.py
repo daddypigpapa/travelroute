@@ -15,6 +15,8 @@ def test_runs_split_by_kind_sharing_boundary_points():
 def test_simplify_keeps_ends_and_corners():
     pts = [(0, 0), (5, 0.5), (10, 0), (10, 10)]
     assert simplify(pts, 1) == [(0, 0), (10, 0), (10, 10)]
+    assert simplify([(0, 0), (5, 0), (10, 0)], 1, [0, 5, 0]) == [0, 1, 2]   # 높이로 벗어나면 남긴다
+    assert simplify([(0, 0), (5, 0), (10, 0)], 1, [0, 1, 0]) == [0, 2]
 
 
 def test_highways_file_is_consistent():

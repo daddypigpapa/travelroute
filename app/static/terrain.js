@@ -39,7 +39,7 @@ layout(location=1) in vec4 aTile;   // 서쪽 x, 북쪽 y (카메라 중심 기�
 layout(location=2) in vec4 aElev;   // 고도 층, 고도 타일 안에서 이 타일의 시작 u·v, 비율(1, 1/2, 1/4)
 layout(location=3) in vec3 aBase;   // 바탕 층 안에서 쓸 부분: 시작 u·v, 비율. 제 타일은 (0,0,1), 조상으로 대신 그리는 조각은 그 일부
 uniform mat4 uMVP; uniform float uZ, uCells; uniform sampler2DArray uElev;
-out vec3 vUV; out vec2 vT; out float vSize; flat out vec4 vElev;
+out vec3 vUV; out vec2 vT; out float vSize; out vec2 vP; flat out vec4 vElev;
 void main() {
   vec2 g = clamp(aGrid, 0.0, uCells);
   vec2 ue = aElev.yz + g / uCells * aElev.w;   // 고도 타일 안 위치(0~1)
@@ -49,13 +49,27 @@ void main() {
   if (g != aGrid) h -= aTile.z * 0.03;   // 치마: 세밀도가 다른 이웃과의 틈을 아래로 늘린 벽으로 가린다
   vec2 uv = g / uCells;
   vUV = vec3(aBase.xy + uv * aBase.z, aTile.w); vT = uv; vSize = aTile.z; vElev = aElev;
-  gl_Position = uMVP * vec4(aTile.x + uv.x * aTile.z, aTile.y - uv.y * aTile.z, h, 1.0);
+  vP = vec2(aTile.x + uv.x * aTile.z, aTile.y - uv.y * aTile.z);
+  gl_Position = uMVP * vec4(vP, h, 1.0);
+}`;
+// 먼 곳 덜어내기(FAR): 화면 중심에서 산 표시 반경의 2배(uCut.x, 메르카토르 m, 0이면 안 함)보다 먼 곳은 도로색(따뜻한 색)을
+// 바탕색으로 누르고 고속도로 띠도 지운다. 낮게 기울이면 지평선 쪽 수십 km의 도로가 겹쳐 화면이 온통 붉어지기 때문이다.
+// 카메라 쪽 절반은 옆으로 떨어진 거리만 본다: 75°로 기울이면 화면 아래 가까운 땅이 중심에서 반경의 2배보다 멀다.
+// uCut.yz: 앞쪽(화면 위쪽) 수평 단위 벡터
+const FAR = `
+uniform vec3 uCut;
+float farK(vec2 p) {
+  if (uCut.x <= 0.0) return 0.0;
+  vec2 f = uCut.yz, s = vec2(f.y, -f.x);
+  float d = length(vec2(dot(p, s), max(dot(p, f), 0.0)));
+  return smoothstep(uCut.x * 0.9, uCut.x, d);
 }`;
 
 const FS = `#version 300 es
 precision highp float; precision highp sampler2DArray;
 uniform sampler2DArray uElev, uBase; uniform float uZ;
-in vec3 vUV; in vec2 vT; in float vSize; flat in vec4 vElev; out vec4 o;
+in vec3 vUV; in vec2 vT; in float vSize; in vec2 vP; flat in vec4 vElev; out vec4 o;
+${FAR}
 float H(vec2 ue) {   // 고도 타일 안 위치. RG8 두 바이트를 따로 선형 보간해도 합친 값의 보간과 같다
   vec4 e = texture(uElev, vec3((ue * 256.0 + 0.5) / 257.0, vElev.x));
   return (e.r * 255.0 + e.g * 65280.0) * 0.1;
@@ -72,7 +86,7 @@ void main() {
   // 바탕 화소 하나가 화면 화소 몇 개로 늘었는지(mag) 보고, 3배를 넘으면 따뜻한 색(도로)만 바탕색 쪽으로 누른다
   float mag = 1.0 / max(max(fwidth(vUV.x), fwidth(vUV.y)) * float(textureSize(uBase, 0).x), 1e-6);
   float warm = clamp((c.r - max(c.g, c.b)) * 6.0, 0.0, 1.0);
-  c = mix(c, vec3(0.949, 0.937, 0.914), smoothstep(3.0, 10.0, mag) * warm * 0.85);
+  c = mix(c, vec3(0.949, 0.937, 0.914), max(smoothstep(3.0, 10.0, mag) * 0.85, farK(vP)) * warm);
   o = vec4(c * (0.45 + 0.75 * l), 1.0);
 }`;
 
@@ -85,12 +99,14 @@ uniform mat4 uMVP; uniform vec2 uOff, uRes; uniform float uZ, uLift, uHalf;
 // uPull: 점을 눈 쪽으로 시선을 따라 그 비율만큼 당긴다. 화면 위치는 그대로이고 깊이만 앞선다.
 // 멀리서 보면 지형이 거칠게 그려져 실제 높이의 선이 산등성이에 묻히므로(고속도로), 거리에 비례해 앞세운다. 경로는 0
 uniform vec3 uEye; uniform float uPull;
+out vec2 vP;
 vec4 clip(vec3 p) {
   vec3 w = vec3(p.xy + uOff, p.z * uZ + uLift);
   return uMVP * vec4(uEye + (w - uEye) * (1.0 - uPull), 1.0);
 }
 void main() {
   vec4 c = clip(aP), a = clip(aPrev), b = clip(aNext);
+  vP = aP.xy + uOff;
   vec2 s = c.xy / c.w * uRes, sa = a.xy / a.w * uRes, sb = b.xy / b.w * uRes;
   vec2 d = sb - sa;
   d = length(d) < 1e-4 ? vec2(1.0, 0.0) : normalize(d);
@@ -98,7 +114,9 @@ void main() {
   gl_Position = c;
 }`;
 const FS_COLOR = `#version 300 es
-precision mediump float; uniform vec4 uColor; out vec4 o; void main() { o = uColor; }`;
+precision highp float; uniform vec4 uColor; in vec2 vP; out vec4 o;
+${FAR}
+void main() { float k = farK(vP); if (k >= 1.0) discard; o = vec4(uColor.rgb, uColor.a * (1.0 - k)); }`;
 // 후보·커서 점: 항상 화면을 향하는 원(테두리 포함)
 const VS_PT = `#version 300 es
 precision highp float;
@@ -252,7 +270,7 @@ function setup(gl) {
   };
   const route = {prog: compile(gl, VS_ROUTE, FS_COLOR), vao: gl.createVertexArray(), buf: gl.createBuffer(), n: 0};
   gl.bindVertexArray(route.vao); attrs(route.buf, [3, 3, 3, 1], 10);
-  Object.assign(route, U(route.prog, 'uMVP', 'uOff', 'uRes', 'uZ', 'uLift', 'uHalf', 'uColor', 'uEye', 'uPull'));
+  Object.assign(route, U(route.prog, 'uMVP', 'uOff', 'uRes', 'uZ', 'uLift', 'uHalf', 'uColor', 'uEye', 'uPull', 'uCut'));
   const hw = {vao: gl.createVertexArray(), buf: gl.createBuffer(), n: 0, nGround: 0};   // 고속도로: 경로 띠와 같은 셰이더
   gl.bindVertexArray(hw.vao); attrs(hw.buf, [3, 3, 3, 1], 10);
   const pts = {prog: compile(gl, VS_PT, FS_PT), vao: gl.createVertexArray(), buf: gl.createBuffer()};
@@ -260,22 +278,22 @@ function setup(gl) {
   Object.assign(pts, U(pts.prog, 'uMVP'));
   gl.bindVertexArray(null);
   return {prog, vao, meshes, inst, route, hw, pts, uMVP: gl.getUniformLocation(prog, 'uMVP'), uZ: gl.getUniformLocation(prog, 'uZ'),
-    uCells: gl.getUniformLocation(prog, 'uCells')};
+    uCells: gl.getUniformLocation(prog, 'uCells'), uCut: gl.getUniformLocation(prog, 'uCut')};
 }
 
 // --- 경로·후보 ---
 // 경로 고도는 /api/plan의 profile(60m 간격, z11 쌍선형)을 쓴다. 없으면 지금 GPU에 있는 타일에서 읽는다
 // --- 고속도로(남한 본선, scripts/build_highways.py가 만든 highways.bin) ---
 // 줌 10부터 경로 띠와 같은 방식(화면에서 늘 같은 두께)으로 바탕 그림 위에 따로 그린다. 한 번 받으면 남한 전체가
-// 들어 있어(약 4만 점, 띠 삼각형 약 10만) 확대 중에도 흐려지지 않는다. 지상·다리는 지형에 가리면 안 보이고,
-// 터널은 산을 뚫고 흐리게 보인다. 줄과 줄 사이는 퇴화 삼각형으로 이어 그리기 한 번(지상·다리), 한 번(터널)
+// 들어 있어(약 6만 점, 띠 삼각형 약 14만) 확대 중에도 흐려지지 않는다. 지표 높이를 따라 만들어(다리는 양 끝을 곧게)
+// 늘 지표 위에 있고, 터널은 지표 위에 흐리게 그린다. 산 표시 반경의 2배 밖은 지운다(FAR). 줄과 줄 사이는 퇴화 삼각형으로 이어 그리기 한 번(지상·다리), 한 번(터널)
 const HW_ZOOM = 10, HW_ORIGIN = [14.2e6, 4.3e6];   // 띠 좌표는 이 점 기준(f32 정밀도)
 const HW_FILL = hex('#e892a2'), HW_CASE = hex('#c8385a');   // 바탕 지도의 고속도로 색(basemap.py)
 const HW_PULL = 0.004;
 let HIGHWAYS = null, HW_ON = true;
 export function setHighways(on) { HW_ON = !!on; if (S) render(); }
 function loadHighways() {
-  HIGHWAYS ??= fetch('/static/highways.bin?v=1').then(r => r.arrayBuffer()).then(buf => {
+  HIGHWAYS ??= fetch('/static/highways.bin?v=2').then(r => r.arrayBuffer()).then(buf => {
     const dv = new DataView(buf), L = dv.getUint32(0, true), P = dv.getUint32(4, true);
     const kinds = new Uint8Array(buf, 8, L), o = 8 + L + (-L & 3);
     const counts = new Uint32Array(buf.slice(o, o + L * 4)), xyz = new Int32Array(buf.slice(o + L * 4, o + L * 4 + P * 12));
@@ -308,6 +326,10 @@ function buildHighways(d) {
   gl.bufferData(gl.ARRAY_BUFFER, v.subarray(0, k), gl.STATIC_DRAW);
   h.n = k / 10;
 }
+function cutNow() {   // FAR의 uCut: 산 표시 반경의 2배(메르카토르 m), 앞쪽 수평 방향
+  const R = radiusKm(zoomNow()), lat = toLatLng(S.cam.x, S.cam.y)[0];
+  return [R ? 2 * R * 1000 / Math.cos(lat * Math.PI / 180) : 0, Math.sin(S.cam.az), Math.cos(S.cam.az)];
+}
 function drawHighways() {
   const {gl, g, cam} = S, h = g.hw, r = g.route, z = zoomNow();
   if (!HW_ON || !h.n || z < HW_ZOOM - 0.5) return;
@@ -317,19 +339,19 @@ function drawHighways() {
   gl.uniform2f(r.uOff, HW_ORIGIN[0] - cam.x, HW_ORIGIN[1] - cam.y);
   gl.uniform2f(r.uRes, S.canvas.width / 2, S.canvas.height / 2);
   gl.uniform1f(r.uZ, S.zScale); gl.uniform1f(r.uLift, LIFT_M * S.zScale);
-  gl.uniform3f(r.uEye, ...S.basis.e); gl.uniform1f(r.uPull, HW_PULL);
+  gl.uniform3f(r.uEye, ...S.basis.e); gl.uniform1f(r.uPull, HW_PULL); gl.uniform3f(r.uCut, ...S.cut);
   gl.depthMask(false); gl.enable(gl.BLEND);
   gl.depthFunc(gl.LEQUAL);   // 지상·다리: 테두리 → 속
   gl.uniform1f(r.uHalf, (w / 2 + dpr)); gl.uniform4f(r.uColor, ...HW_CASE, 1);
   gl.drawArrays(gl.TRIANGLE_STRIP, 0, h.nGround);
   gl.uniform1f(r.uHalf, w / 2); gl.uniform4f(r.uColor, ...HW_FILL, 1);
   gl.drawArrays(gl.TRIANGLE_STRIP, 0, h.nGround);
-  if (h.n > h.nGround) {   // 터널: 산 속으로, 흐리게
-    gl.depthFunc(gl.ALWAYS); gl.uniform1f(r.uHalf, w / 2); gl.uniform4f(r.uColor, ...HW_CASE, 0.35);
+  if (h.n > h.nGround) {   // 터널: 지표를 따라 테두리 없이 흐리게
+    gl.uniform1f(r.uHalf, w / 2); gl.uniform4f(r.uColor, ...HW_CASE, 0.4);
     gl.drawArrays(gl.TRIANGLE_STRIP, h.nGround, h.n - h.nGround);
   }
   gl.depthFunc(gl.LESS); gl.depthMask(true); gl.disable(gl.BLEND);
-  gl.uniform1f(r.uPull, 0); gl.uniform3f(r.uEye, 0, 0, 0);   // 경로 띠는 당기지 않는다
+  gl.uniform1f(r.uPull, 0); gl.uniform3f(r.uEye, 0, 0, 0); gl.uniform3f(r.uCut, 0, 0, 0);   // 경로 띠는 당기지도 지우지도 않는다
 }
 
 function buildRoute(plan) {
@@ -741,6 +763,8 @@ function draw(now) {
   gl.uniformMatrix4fv(g.uMVP, false, mvp);
   gl.uniform1f(g.uZ, S.zScale);
   gl.uniform1f(g.uCells, mesh.cells);
+  const cut = S.cut = cutNow();
+  gl.uniform3f(g.uCut, ...cut);
   gl.bindBuffer(gl.ARRAY_BUFFER, g.inst);
   gl.bufferData(gl.ARRAY_BUFFER, inst, gl.DYNAMIC_DRAW);
   if (out.length) gl.drawElementsInstanced(gl.TRIANGLES, mesh.count, gl.UNSIGNED_SHORT, 0, out.length);

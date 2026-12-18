@@ -2,9 +2,11 @@
 
 내장 원자료(tile_cache/osm/korea.mbtiles, OpenMapTiles)의 z14 transportation 층에서 class=motorway이고
 램프가 아닌 선만 모은다. 타일 경계·속성 변화로 잘린 조각(약 2.3만)을 같은 종류(보통·다리·터널)끼리 끝점으로
-이어 붙이고(보통·다리는 한 줄로, 터널은 따로 그리므로 따로. 약 6천 줄), 구간(보통·다리)마다 10m(메르카토르, 실제 약 8m) 허용 오차로 점을 줄인다(약 8만 → 3만 점).
-높이는 고도 타일(z11, 3D 지형과 같은 자료)에서 뽑되, 다리·터널은 양 끝 높이를 곧게 잇는다(다리는 계곡 위로,
-터널은 산 속으로). 남한 경계(south-korea.poly) 밖 선은 뺀다.
+이어 붙이고(보통·다리는 한 줄로, 터널은 따로 그리므로 따로. 약 6천 줄), 구간(보통·다리·터널)마다 점을 줄인다.
+3D에서 늘 지표 위에 있게: 지상·터널 구간은 50m(고도 화소 약 60m에 한 번 이상)마다 점을 넣어 고도 타일(z11, 3D 지형과 같은 자료·같은 보간)에서
+높이를 붙인 뒤, 옆으로 10m(메르카토르, 실제 약 8m)나 높이로 4m 넘게 벗어나는 점만 남긴다(긴 직선이 능선을 뚫고
+지나가지 않게). 터널도 지표를 따른다(3D에서 흐리게). 다리는 양 끝 높이를 곧게 잇는다(계곡 위로).
+남한 경계(south-korea.poly) 밖 선은 뺀다.
 
 파일(리틀 엔디언): u32 줄 수 L, u32 점 수 P, u8 종류[L](0 지상·다리, 2 터널, 4바이트로 채움),
 u32 점 개수[L], i32 [x, y, z] × P (x·y: 웹 메르카토르 m, z: 0.1m)
@@ -27,7 +29,7 @@ from app import basemap, dem, localtiles  # noqa: E402
 
 OSM = ROOT / "tile_cache" / "osm"
 OUT = ROOT / "app" / "static" / "highways.bin"
-Z, TOL, DEM_Z = 14, 10.0, 11
+Z, TOL, TOL_V, STEP, DEM_Z = 14, 10.0, 4.0, 50.0, 11   # 높이 오차 4m < 띠를 띄우는 8m(LIFT_M)
 R = 6378137.0
 HALF = math.pi * R
 KIND = {None: 0, "bridge": 1, "tunnel": 2}   # ford 등 나머지는 보통
@@ -102,23 +104,39 @@ def runs(line):
     return [r for r in out if len(r[1]) > 1]
 
 
-def simplify(pts, tol):
+def simplify(pts, tol, hs=None, tol_v=TOL_V):
+    """더글러스-포이커. hs가 있으면 높이도 본다: 옆 벗어남/tol, 높이 벗어남/tol_v 중 큰 것이 1을 넘으면 남긴다"""
+    if len(pts) < 3:
+        return list(range(len(pts))) if hs is not None else list(pts)
+    P = np.asarray(pts, dtype=float)
+    Hh = None if hs is None else np.asarray(hs, dtype=float)
     keep = {0, len(pts) - 1}
     st = [(0, len(pts) - 1)]
     while st:
         a, b = st.pop()
-        (ax, ay), (bx, by) = pts[a], pts[b]
-        dx, dy = bx - ax, by - ay
-        L = math.hypot(dx, dy) or 1e-9
-        best, bi = 0.0, -1
-        for i in range(a + 1, b):
-            d = abs(dy * (pts[i][0] - ax) - dx * (pts[i][1] - ay)) / L
-            if d > best:
-                best, bi = d, i
-        if best > tol:
-            keep.add(bi)
-            st += [(a, bi), (bi, b)]
-    return [pts[i] for i in sorted(keep)]
+        if b - a < 2:
+            continue
+        q = P[a + 1:b]
+        d = P[b] - P[a]
+        L = math.hypot(*d) or 1e-9
+        e = np.abs(d[1] * (q[:, 0] - P[a, 0]) - d[0] * (q[:, 1] - P[a, 1])) / L / tol
+        if Hh is not None:
+            t = np.clip(((q - P[a]) @ d) / (L * L), 0, 1)
+            e = np.maximum(e, np.abs(Hh[a + 1:b] - (Hh[a] + (Hh[b] - Hh[a]) * t)) / tol_v)
+        i = int(np.argmax(e))
+        if e[i] > 1:
+            keep.add(a + 1 + i)
+            st += [(a, a + 1 + i), (a + 1 + i, b)]
+    idx = sorted(keep)
+    return idx if hs is not None else [pts[i] for i in idx]
+
+
+def densify(pts, step=STEP):
+    out = [pts[0]]
+    for (x0, y0), (x1, y1) in zip(pts, pts[1:]):
+        n = max(1, math.ceil(math.hypot(x1 - x0, y1 - y0) / step))
+        out += [(x0 + (x1 - x0) * k / n, y0 + (y1 - y0) * k / n) for k in range(1, n + 1)]
+    return out
 
 
 _dem = {}
@@ -126,8 +144,9 @@ _dem = {}
 
 def height(x, y):
     n = 1 << DEM_Z
-    gx = (x + HALF) / (2 * HALF) * n * 256 - 0.5
-    gy = (HALF - y) / (2 * HALF) * n * 256 - 0.5
+    # 3D 지형(VS)과 같게: 화소 i의 값은 타일 안 위치 i/256에 있다(화소 가운데가 아니라 모서리)
+    gx = (x + HALF) / (2 * HALF) * n * 256
+    gy = (HALF - y) / (2 * HALF) * n * 256
     x0, y0 = math.floor(gx), math.floor(gy)
     fx, fy = gx - x0, gy - y0
 
@@ -144,10 +163,19 @@ def height(x, y):
             + (px(x0, y0 + 1) * (1 - fx) + px(x0 + 1, y0 + 1) * fx) * fy)
 
 
-def heights(k, pts):
-    if k == 0:
-        return [height(x, y) for x, y in pts]
-    a, b = height(*pts[0]), height(*pts[-1])   # 다리·터널: 양 끝(지면)을 길이 비율로 곧게
+def shape(k, run):
+    """구간 하나 → (점들, 높이들). 지상·터널: 잘게 나눠 지표 높이로, 다리: 줄인 뒤 양 끝을 곧게"""
+    if k == 1:
+        pts = simplify(run, TOL)
+        return pts, heights(pts)
+    pts = densify(run)
+    hs = [height(x, y) for x, y in pts]
+    idx = simplify(pts, TOL, hs)
+    return [pts[i] for i in idx], [hs[i] for i in idx]
+
+
+def heights(pts):
+    a, b = height(*pts[0]), height(*pts[-1])   # 다리: 양 끝(지면)을 길이 비율로 곧게
     d = [0.0]
     for i in range(1, len(pts)):
         d.append(d[-1] + math.dist(pts[i - 1], pts[i]))
@@ -167,9 +195,8 @@ def main():
         if not localtiles.inside(*to_lnglat(*line[len(line) // 2][:2])):
             continue
         pts, hs = [], []
-        for k, run in runs(line):   # 구간마다 줄이고 높이를 붙인다(다리는 양 끝을 곧게). 경계 점은 한 번만
-            run = simplify(run, TOL)
-            h = heights(k, run)
+        for k, run in runs(line):   # 구간마다 높이를 붙이고 줄인다. 경계 점은 한 번만
+            run, h = shape(k, run)
             if pts:
                 run, h = run[1:], h[1:]
             pts += run
