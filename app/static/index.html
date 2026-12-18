@@ -16,6 +16,7 @@
   #map3d { display: none; z-index: 1000; }
   #ctl { position: absolute; top: 10px; right: 10px; z-index: 1001; display: flex; gap: 4px; }
   #ctl button, #ctl select { width: auto; margin: 0; padding: 4px 10px; }
+  #ring[aria-pressed="true"] { background: #fee2e2; border-color: #dc2626; color: #b91c1c; }
   #profile { height: 120px; border-top: 1px solid #ddd; box-sizing: border-box; }
   .country { color: #8d7b93; font-size: 15px; white-space: nowrap; }
   fieldset { border: 1px solid #ddd; border-radius: 6px; margin: 0 0 10px; padding: 8px; }
@@ -110,7 +111,7 @@
 </div></div>
 <div id="main">
   <div id="wrap"><div id="map"></div><div id="map3d"></div>
-    <div id="ctl"><button id="to3d">3D</button>
+    <div id="ctl"><button id="ring" aria-pressed="false" title="시험용: 산 표시 반경 원 (줌 10 이상)">◎ 반경</button><button id="to3d">3D</button>
       <select id="exag" title="고도 과장"><option>1.0</option><option selected>1.5</option><option>2.0</option></select></div>
     <div id="zs"><span class="num" id="zsZoom"></span><span><div class="bar" id="zsBar"></div><span class="num" id="zsLen"></span></span></div></div>
   <div id="profile"></div>
@@ -234,6 +235,7 @@ const app3d = window.app3d = {m3d: null, on: false,
     app3d.m3d ??= await import(ENGINE_3D);
     app3d.on = true; $('map3d').style.display = 'block'; $('to3d').textContent = '2D';
     const c = map.getCenter(), plan = o.center ? null : lastPlan;
+    app3d.m3d.setRadiusCircle?.(ringOn); drawRing2d();
     await app3d.m3d.enter({container: $('map3d'), center: o.center || [c.lat, c.lng], zoom: o.zoom ?? map.getZoom(),
       plan, markers: planMarkers(plan), exaggeration: Number($('exag').value)});
   },
@@ -242,6 +244,7 @@ const app3d = window.app3d = {m3d: null, on: false,
     const v = app3d.m3d.exit();
     app3d.on = false; $('map3d').style.display = 'none'; $('to3d').textContent = '3D';
     if (v) map.setView(v.center, v.zoom, {animate: false});
+    drawRing2d();
     return v;
   }};
 // 우하단 줌·축척: 2D는 지도 이벤트로, 3D는 켜져 있는 동안 프레임마다 값이 바뀌었을 때만 고친다.
@@ -258,6 +261,20 @@ function viewNow() {
   const z = m.getZoom(), lat = m.getCenter().lat;
   return {zoom: z + 1, mpp: EARTH * Math.cos(lat * Math.PI / 180) / (512 * 2 ** z), pitch: m.getPitch()};
 }
+// 시험용 반경 원(오른쪽 위 ◎): 3D 산 표시 규칙의 반경. 줌 10 → 40km, 10.9 → 20km, 11.9 → 10km, 12.8 → 5km, 10 미만은 없음
+const radiusKm = z => z < 10 ? 0 : z < 10.9 ? 40 : z < 11.9 ? 20 : z < 12.8 ? 10 : 5;
+let ringOn = false;
+const ring2d = L.circle([0, 0], {radius: 1, color: '#dc2626', weight: 2, dashArray: '8 5', fill: false, interactive: false});
+function drawRing2d() {
+  const R = radiusKm(map.getZoom());
+  if (!ringOn || !R || app3d.on) { ring2d.remove(); return; }
+  ring2d.setLatLng(map.getCenter()).setRadius(R * 1000).addTo(map);
+}
+$('ring').onclick = () => {
+  ringOn = !ringOn; $('ring').setAttribute('aria-pressed', String(ringOn));
+  drawRing2d(); app3d.m3d?.setRadiusCircle?.(ringOn); zsLast = ''; showScale();
+};
+map.on('move zoom', drawRing2d);
 let zsLast = '';
 function showScale() {
   const v = viewNow();
@@ -266,10 +283,12 @@ function showScale() {
   for (const n of [1, 2, 5].flatMap(k => [1, 10, 100, 1e3, 1e4, 1e5, 1e6].map(p => k * p)).sort((a, b) => a - b))
     if (n / v.mpp <= 100) len = n;
   const px = Math.round(len / v.mpp);
-  const key = `${v.zoom.toFixed(1)}|${px}|${len}|${Math.round(v.pitch ?? -1)}`;
+  const R = ringOn ? radiusKm(v.zoom) : 0;
+  const key = `${v.zoom.toFixed(1)}|${px}|${len}|${Math.round(v.pitch ?? -1)}|${R}`;
   if (key === zsLast) return;
   zsLast = key;
-  $('zsZoom').textContent = `줌 ${v.zoom.toFixed(1)}` + (v.pitch != null ? ` · 기울기 ${Math.round(v.pitch)}°` : '');
+  $('zsZoom').textContent = `줌 ${v.zoom.toFixed(1)}` + (v.pitch != null ? ` · 기울기 ${Math.round(v.pitch)}°` : '')
+    + (ringOn ? (R ? ` · 반경 ${R}km` : ' · 반경 없음(줌 10 미만)') : '');
   $('zsBar').style.width = `${px}px`;
   $('zsLen').textContent = len >= 1000 ? `${len / 1000} km` : `${len} m`;
 }

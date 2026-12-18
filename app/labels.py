@@ -275,6 +275,84 @@ def _road_point(parts):
     return pts[0], blen
 
 
+def is_mountain(cls, name):
+    """산 이름만: 고개 이름(~재·~치·~고개), 삼각점·비석·바위, 숫자로 시작하는 무명봉(1429봉)은 뺀다.
+    saddle(고개)로 올라간 것은 여기서 거르지 않고 peaks_of가 고도로 가린다."""
+    if cls not in ("peak", "volcano", "saddle"):
+        return False
+    if name.endswith(("재", "치", "고개")) or name[0].isdigit():
+        return False
+    return not any(w in name for w in ("삼각점", "비석", "바위", "표지석", "정상석"))
+
+
+def is_summit(lat, lng, r_m=400):
+    """고도 자료로 그 자리가 꼭대기인지: 둘레 8곳(r_m)이 모두 더 낮으면 꼭대기. 선자령처럼 OSM에 고개(saddle)로
+    올라간 산을 살리고, 피덕령 같은 진짜 고개(옆이 더 높다)는 뺀다. 고도 자료가 없으면 꼭대기로 본다."""
+    from . import dem
+    try:
+        c = dem.elevation_at(lng, lat)
+        k = math.cos(math.radians(lat))
+        ring = [dem.elevation_at(lng + r_m * math.sin(a) / (111000 * k), lat + r_m * math.cos(a) / 111000)
+                for a in (i * math.pi / 4 for i in range(8))]
+    except Exception:
+        return True
+    return c >= max(ring)
+
+
+def peaks_of(pbf, z, x, y):
+    """타일 안 봉우리 [{n, lat, lng, e}] (이름 없는 것 빼고, 높이 없는 것은 e 없음)."""
+    out = []
+    for p, pt in decode(pbf, want=("mountain_peak",)).get("mountain_peak", []):
+        name = p.get("name:ko") or p.get("name")
+        if not name or not isinstance(pt, tuple) or not (0 <= pt[0] < 1 and 0 <= pt[1] < 1):
+            continue
+        if not is_mountain(p.get("class", "peak"), name):
+            continue
+        lat, lng = _lnglat(z, x, y, *pt)
+        if p.get("class") == "saddle" and (p.get("ele") is None or not is_summit(lat, lng)):
+            continue
+        d = {"n": name, "lat": lat, "lng": lng}
+        if p.get("ele") is not None:
+            d["e"] = int(p["ele"])
+        out.append(d)
+    return out
+
+
+def km_between(a, b):
+    p = math.radians
+    h = math.sin(p(b[0] - a[0]) / 2) ** 2 + math.cos(p(a[0])) * math.cos(p(b[0])) * math.sin(p(b[1] - a[1]) / 2) ** 2
+    return 12742 * math.asin(math.sqrt(min(1.0, h)))
+
+
+def peaks_near(lat, lng, r_km, n, get_pbf):
+    """중심에서 r_km 안의 봉우리를 높은 순으로 n개 [{n, lat, lng, e, d: 거리 km}].
+    반경 40km 이상은 z11, 그 아래는 z12 타일을 덮어 모은다(z12에는 이름 있는 봉우리가 거의 다 있다: 강릉 부근 36개 중 35개)."""
+    z = 11 if r_km >= 30 else 12
+    nn = 2 ** z
+    def tile(la, lo):
+        return (int((lo + 180) / 360 * nn), int((1 - math.asinh(math.tan(math.radians(la))) / math.pi) / 2 * nn))
+    dlat = r_km / 111.0
+    dlng = r_km / (111.0 * math.cos(math.radians(lat)))
+    x0, y0 = tile(lat + dlat, lng - dlng)
+    x1, y1 = tile(lat - dlat, lng + dlng)
+    keys = [(z, x, y) for x in range(x0, x1 + 1) for y in range(y0, y1 + 1)]
+    with ThreadPoolExecutor(8) as ex:
+        found = [d for ps in ex.map(lambda k: peaks_of(get_pbf(*k), *k), keys) for d in ps]
+    out = []
+    for d in found:
+        if d.get("e") is None:
+            continue
+        dist = km_between((lat, lng), (d["lat"], d["lng"]))
+        if dist <= r_km:
+            out.append({**d, "d": round(dist, 2)})
+    out.sort(key=lambda d: -d["e"])
+    kept = []   # 같은 봉우리에 이름이 둘(선자령·선자령 비석 등): 200m 안이면 높은 쪽 하나만
+    for d in out:
+        if all(km_between((d["lat"], d["lng"]), (k["lat"], k["lng"])) > 0.2 for k in kept):
+            kept.append(d)
+    return kept[:n]
+
+
 def labels_of(pbf, z, x, y):
     """[{n: 이름, k: 종류, r: 순위, lat, lng, e: 고도(봉우리), a: 행정 단위, m: 광역시 여부, w: 도로명 종류}]
     우선순위 순서. 한글 이름이 있으면 그것을 쓴다. 도로명은 이름마다 타일 안에서 가장 긴 조각의 가운데 한 곳."""

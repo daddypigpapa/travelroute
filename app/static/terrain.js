@@ -682,6 +682,64 @@ const minZoom = d => d.w ? {daero: 13, ro: 14, gil: 17}[d.w]
 const ROAD_GAP = 250;   // 같은 도로명은 화면에서 이만큼(px) 떨어져야 다시 쓴다
 const FONT = '"Malgun Gothic", "Apple SD Gothic Neo", sans-serif';
 
+// 산 표시: 지명 타일의 봉우리는 쓰지 않고, 줌에 따라
+//   9 미만: 10대 명산만, 9~10: 100대 명산만(산림청 2002, /static/famous_peaks.json),
+//   10 이상: 100대 명산 + 화면 중심 반경 안의 산 중 높은 순 10개(서버 /peaks/near, 가려진 산은 건너뛰고 다음 산).
+//   반경은 줌 10 → 40km, 10.9 → 20km, 11.9 → 10km, 12.8 → 5km
+export const radiusKm = z => z < 10 ? 0 : z < 10.9 ? 40 : z < 11.9 ? 20 : z < 12.8 ? 10 : 5;
+const NEAR_MAX = 10, NEAR_ASK = 30;
+let FAMOUS = null, CIRCLE = false;
+function peakItem(d, fam) {
+  const [x, y] = toMerc(d.lat, d.lng);
+  return {n: d.n, k: 'peak', e: d.e, lat: d.lat, lng: d.lng, x, y, fam, top10: !!d.top10, near: !fam,
+    id: `${fam ? '명산' : '산'}:${d.n}@${d.lat.toFixed(4)},${d.lng.toFixed(4)}`,
+    st: fam ? [12, 700, '#6b4423'] : LAB_STYLE.peak, text: `${d.n} ${d.e}m`, zmin: 0,
+    pri: fam ? (d.top10 ? 900 : 2500) - d.e / 10 : 3500 - d.e / 10};   // 10대 명산은 나라 이름 다음(도 이름보다 먼저), 100대는 도시 다음, 반경 안 산은 읍면 다음에 자리 차지
+}
+function loadFamous() {
+  FAMOUS ??= fetch('/static/famous_peaks.json').then(r => r.json()).then(j => j.peaks.map(p => peakItem(p, true)))
+    .catch(e => { console.warn('명산 목록 실패', e); FAMOUS = null; return []; });
+  return FAMOUS;
+}
+function nearPeaks(R, lat, lng) {   // 반경 안 산 목록: 반경이 바뀌거나 중심이 반경의 10% 넘게 움직이면 새로 받는다
+  const v = S.near;
+  if (S.nearBusy || (v && v.R === R && kmBetween(v.lat, v.lng, lat, lng) < R * 0.1)) return;
+  const me = S;
+  S.nearBusy = true;
+  fetch(`/peaks/near?lat=${lat.toFixed(4)}&lng=${lng.toFixed(4)}&r=${R}&n=${NEAR_ASK}`)
+    .then(r => r.ok ? r.json() : [])
+    .then(list => {
+      if (S !== me) return;
+      const fam = S.famous ?? [];   // 명산 정상과 300m 안이면 명산 이름으로 이미 나온다
+      S.near = {R, lat, lng, items: list.map(d => peakItem(d, false))
+        .filter(p => !fam.some(f => kmBetween(f.lat, f.lng, p.lat, p.lng) < 0.3))};
+    })
+    .catch(e => console.warn('반경 안 산 실패', e))
+    .finally(() => { if (S === me) { S.nearBusy = false; render(); } });
+}
+function kmBetween(a, b, c, d) {
+  const k = Math.PI / 180, h = Math.sin((c - a) * k / 2) ** 2 + Math.cos(a * k) * Math.cos(c * k) * Math.sin((d - b) * k / 2) ** 2;
+  return 12742 * Math.asin(Math.sqrt(Math.min(1, h)));
+}
+// 시험용 반경 원: 화면 중심에서 지금 반경(radiusKm)만큼, 지면 높이를 따라 그린다
+export function setRadiusCircle(on) { CIRCLE = !!on; if (S) render(); }
+function drawCircle(ctx, R, lat) {
+  const rm = R * 1000 / Math.cos(lat * Math.PI / 180);   // 메르카토르 단위
+  ctx.save();
+  ctx.strokeStyle = 'rgba(220,38,38,0.9)'; ctx.lineWidth = 2; ctx.setLineDash([8, 5]);
+  ctx.beginPath();
+  let pen = false;
+  for (let i = 0; i <= 160; i++) {
+    const a = i / 160 * 2 * Math.PI, x = S.cam.x + rm * Math.cos(a), y = S.cam.y + rm * Math.sin(a);
+    const s = project([x - S.cam.x, y - S.cam.y, (heightAt(x, y) + 30) * S.zScale]);
+    if (!s) { pen = false; continue; }
+    if (pen) ctx.lineTo(s[0], s[1]); else ctx.moveTo(s[0], s[1]);
+    pen = true;
+  }
+  ctx.stroke();
+  ctx.restore();
+}
+
 function labTile(z, x, y) {
   const key = `${z}/${x}/${y}`;
   let l = S.lab.get(key);
@@ -736,6 +794,10 @@ function drawLabels(out, eye) {
   ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
   ctx.clearRect(0, 0, W, H);
   if (!S.firstDone) return;   // 첫 장면(지형·바탕)이 끝난 뒤에 받고 그린다: 첫 장면 시간을 빼앗지 않게
+  const zc = zoomNow(), R = radiusKm(zc), [clat, clng] = toLatLng(S.cam.x, S.cam.y);
+  if (CIRCLE && R) drawCircle(ctx, R, clat);
+  if (!S.famous) loadFamous().then(list => { if (S && !S.famous) { S.famous = list; render(); } });
+  if (R) nearPeaks(R, clat, clng);
   // 그린 바탕 타일마다 지명 타일 하나(한 단계 거칠게). 아직 없으면 받아 오고, 그동안은 받아 둔 조상 타일로 대신
   const use = new Set(), want = [];
   for (const t of out) {
@@ -746,32 +808,56 @@ function drawLabels(out, eye) {
   }
   for (const l of want.sort((a, b) => a.z - b.z)) { if (S.labInflight >= LAB_INFLIGHT) break; loadLabels(l); }
   const seen = new Set(), cand = [];
-  for (const l of use) for (const d of l.items) if (!seen.has(d.id)) { seen.add(d.id); cand.push(d); }
+  for (const l of use) for (const d of l.items) if (d.k !== 'peak' && !seen.has(d.id)) { seen.add(d.id); cand.push(d); }
+  const fam = S.famous ?? [];
+  cand.push(...(zc < 9 ? fam.filter(p => p.top10) : fam));
+  if (R && S.near?.R === R) {   // 받은 뒤 중심이 조금 움직였어도 지금 중심 반경 안의 것만
+    const k = Math.cos(clat * Math.PI / 180);
+    cand.push(...S.near.items.filter(p => Math.hypot(p.x - S.cam.x, p.y - S.cam.y) * k <= R * 1000));
+  }
   cand.sort((a, b) => a.pri - b.pri);
-  const boxes = [], far = S.cam.dist * 6, zc = zoomNow(), roads = new Map();
-  let n = 0, budget = HIDE_PER_FRAME;
+  const boxes = [], far = S.cam.dist * 6, roads = new Map();
+  let n = 0, budget = HIDE_PER_FRAME, nearShown = 0;
   for (const d of cand) {
     if (n >= LAB_MAX) break;
+    if (d.near && nearShown >= NEAR_MAX) continue;
     if (d.ghV !== S.elevV) { d.gh = heightAt(d.x, d.y); d.ghV = S.elevV; }   // 지면 높이는 고도 타일이 바뀔 때만 다시
     const p = [d.x - S.cam.x, d.y - S.cam.y, (d.gh + 2) * S.zScale];
     const de = Math.hypot(p[0] - eye[0], p[1] - eye[1], p[2] - eye[2]);
-    if (de > far) continue;
+    if (de > far) { d.why = 'far'; continue; }
     if (d.zmin && zc - Math.log2(de / S.cam.dist) < d.zmin) continue;   // 그 자리 줌이 모자라면 아직 안 보인다
     const s = project(p);
-    if (!s || s[0] < -50 || s[0] > W + 50 || s[1] < 0 || s[1] > H + 20) continue;
+    if (!s || s[0] < -50 || s[0] > W + 50 || s[1] < 0 || s[1] > H + 20) { d.why = 'off'; continue; }
     if (d.spr?.dpr !== dpr) d.spr = sprite(d, dpr);
-    const sp = d.spr, b = [s[0] - sp.w / 2, s[1] - sp.h, s[0] + sp.w / 2, s[1]];
-    if (b[0] < 0 || b[2] > W || b[1] < 0 || b[3] > H) continue;   // 화면 가장자리에서 잘리는 글자는 그리지 않는다
-    if (boxes.some(o => b[0] < o[2] && b[2] > o[0] && b[1] < o[3] && b[3] > o[1])) continue;
+    const sp = d.spr, top = [s[0] - sp.w / 2, s[1] - sp.h, s[0] + sp.w / 2, s[1]];
+    const inside = q => q[0] >= 0 && q[2] <= W && q[1] >= 0 && q[3] <= H;   // 화면 가장자리에서 잘리는 글자는 그리지 않는다
+    const free = q => !boxes.some(o => q[0] < o[2] && q[2] > o[0] && q[1] < o[3] && q[3] > o[1]);
+    // 자리: 기본은 지점 위. 산은 위가 막히면 표시(▲)는 그 자리에 두고 글자를 오른쪽·왼쪽·아래로 옮겨 본다
+    let place = inside(top) && free(top) ? {b: [top]} : null;
+    if (!place && d.k === 'peak') {
+      if (d.sprT?.dpr !== dpr) d.sprT = sprite({st: d.st, k: 'text', text: d.text}, dpr);
+      const t = d.sprT, mk = [s[0] - 4, s[1] - 7, s[0] + 4, s[1]], cy = s[1] - 3;
+      if (inside(mk) && free(mk)) for (const q of [[s[0] + 5, cy - t.h / 2, s[0] + 5 + t.w, cy + t.h / 2],
+        [s[0] - 5 - t.w, cy - t.h / 2, s[0] - 5, cy + t.h / 2], [s[0] - t.w / 2, s[1] + 1, s[0] + t.w / 2, s[1] + 1 + t.h]]) {
+        if (inside(q) && free(q)) { place = {b: [mk, q], side: q}; break; }
+      }
+    }
+    if (!place) { d.why = inside(top) ? 'overlap' : 'edge'; continue; }
     if (d.w && roads.get(d.n)?.some(q => Math.hypot(q[0] - s[0], q[1] - s[1]) < ROAD_GAP)) continue;   // 같은 도로명이 가까이 또
     // 산에 가렸는지: 한 프레임에 HIDE_PER_FRAME개까지만 새로 재고, 나머지는 몇 프레임 전 결과를 쓴다
     if (d.hidF == null || (S.frame - d.hidF >= HIDE_EVERY && budget > 0)) { d.hid = hidden(p, eye); d.hidF = S.frame; budget--; }
-    if (d.hid) continue;
-    boxes.push(b); n++;
+    if (d.hid) { d.why = 'hidden'; continue; }
+    d.why = 'shown';
+    boxes.push(...place.b); n++;
+    if (d.near) nearShown++;
     if (d.w) { if (!roads.has(d.n)) roads.set(d.n, []); roads.get(d.n).push(s); }
-    ctx.drawImage(sp.c, b[0], b[1], sp.w, sp.h);
+    if (place.side) {
+      const q = place.side;
+      ctx.fillStyle = d.st[2]; ctx.beginPath(); ctx.moveTo(s[0], s[1] - 6); ctx.lineTo(s[0] - 4, s[1]); ctx.lineTo(s[0] + 4, s[1]); ctx.fill();
+      ctx.drawImage(d.sprT.c, q[0], q[1], d.sprT.w, d.sprT.h);
+    } else ctx.drawImage(sp.c, top[0], top[1], sp.w, sp.h);
   }
-  S.lab.shown = n;
+  S.lab.shown = n; S.lab.near = nearShown;
 }
 
 // 카메라 움직임: easeTo(측정용 회전)와 끌기 관성
@@ -926,7 +1012,7 @@ export async function enter({container, center, zoom, plan = null, markers = [],
     tq: gl.getExtension('EXT_disjoint_timer_query_webgl2'), queries: [], q: null, gpuMs: null,
     exag: exaggeration, zScale: exaggeration / Math.cos(center[0] * Math.PI / 180),   // 메르카토르는 위도만큼 늘어난다
     cam: {x: cx, y: cy, az: 0, pitch: 55 * Math.PI / 180, dist: Math.max(dist, 2000)}, zoom: null, view: null, basis: null,
-    lab: Object.assign(new Map(), {canvas: p.lab, ctx: p.lab.getContext('2d'), shown: 0}), labInflight: 0, elevV: 0};
+    lab: Object.assign(new Map(), {canvas: p.lab, ctx: p.lab.getContext('2d'), shown: 0}), labInflight: 0, elevV: 0, famous: null, near: null, nearBusy: false};
   const [w, s, e, n] = BOUNDS, [x0, y0] = tileOf(...toMerc(n, w), ROOT_Z), [x1, y1] = tileOf(...toMerc(s, e), ROOT_Z);
   for (let y = y0; y <= y1; y++) for (let x = x0; x <= x1; x++) S.roots.push(tile(ROOT_Z, x, y, null));
   buildRoute(plan);
@@ -1010,7 +1096,9 @@ export function view() {
 export const stats = () => S && {frames: S.frames, routeVerts: S.g.route.n, points: S.pts?.length ?? 0, popup: !!S.popup, level: S.level, prof: S.prof, tl: S.tl, uploads: S.uploads.length, ...S.last, zs: S.zs, inflight: S.inflight, loaded: S.loaded,
   gpuTiles: [...S.cache.values()].filter(t => t.state === 2).length, freeLayers: S.free.length,
   elevTiles: [...S.elev.values()].filter(e => e.state === 2 && e.layer !== ZERO_LAYER).length, cam: {...S.cam},
-  gz: S.view?.gz, pitchLim: S.view?.lim, labels: S.lab.shown, labTiles: S.lab.size};
+  gz: S.view?.gz, pitchLim: S.view?.lim, labels: S.lab.shown, labTiles: S.lab.size, nearShown: S.lab.near, nearR: S.near?.R, nearAll: S.near?.items.length};
+// 디버그: 명산이 왜 안 보이는지(far 너무 멂, off 화면 밖, edge 가장자리, overlap 겹침, hidden 산에 가림)
+export const famousWhy = () => (S?.famous ?? []).filter(p => p.why).map(p => `${p.n}${p.top10 ? '*' : ''}:${p.why}`);
 // 디버그: 후보의 화면 좌표 (점검 스크립트가 클릭 위치로 쓴다)
 export const markerScreen = () => S?.pts?.filter(q => q.mk).map(q => project(q.pos)) ?? [];
 // 디버그: 카메라를 바로 놓는다 (측정·점검용)

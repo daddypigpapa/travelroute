@@ -130,3 +130,32 @@ def test_road_names_one_point_per_name(monkeypatch, tmp_path):
                    [([0, 0, 1, 1], 2, 0, 0), ([0, 0, 1, 1], 2, 0, 0), ([0, 2, 1, 1], 2, 0, 0)])
     out = labels.labels_of(roads, 14, 13954, 6467)
     assert [(d["n"], d["k"], d["w"]) for d in out] == [("중앙대로", "road", "daero")]
+
+
+def test_mountain_names_and_saddle_summits(monkeypatch):
+    assert labels.is_mountain("peak", "선자령") and labels.is_mountain("saddle", "선자령")
+    assert not labels.is_mountain("peak", "삼각점") and not labels.is_mountain("peak", "1429봉")
+    assert not labels.is_mountain("saddle", "하뱃재") and not labels.is_mountain("peak", "백두대간선자령비석")
+    from app import dem
+    # 꼭대기: 둘레가 모두 낮다 / 고개: 둘레 한쪽이 더 높다
+    monkeypatch.setattr(dem, "elevation_at", lambda lng, lat: 1000 - 1e5 * ((lng - 128.0) ** 2 + (lat - 37.0) ** 2))
+    assert labels.is_summit(37.0, 128.0)
+    monkeypatch.setattr(dem, "elevation_at", lambda lng, lat: 1000 + 1e5 * (lat - 37.0) ** 2 - 1e5 * (lng - 128.0) ** 2)
+    assert not labels.is_summit(37.0, 128.0)
+
+
+def test_peaks_near_radius_height_order_and_route(monkeypatch):
+    # 타일 하나에 봉우리 셋: 가운데 높은 산, 가운데 낮은 산(같은 자리의 비석은 빠진다), 멀리 있는 더 높은 산
+    keys = ["name:ko", "class", "ele"]
+    def tile(z, x, y):
+        return _layer("mountain_peak", keys, ["높은산", "peak", 1200, "낮은산", 800, "먼산", 1900, "높은산비석"],
+                      [([0, 0, 1, 1, 2, 2], 1, 2048, 2048), ([0, 3, 1, 1, 2, 4], 1, 2348, 2048),
+                       ([0, 5, 1, 1, 2, 6], 1, 4090, 10), ([0, 7, 1, 1, 2, 2], 1, 2049, 2048)])
+    lat, lng = labels._lnglat(12, 3511, 1579, 0.5, 0.5)
+    got = labels.peaks_near(lat, lng, 5, 10, tile)
+    assert [d["n"] for d in got] == ["높은산", "낮은산"] and got[0]["e"] == 1200 and got[0]["d"] < 0.01
+    monkeypatch.setattr(main, "ofm_pbf", tile)
+    main._peaks_near.cache_clear()
+    c = TestClient(main.app)
+    assert [d["n"] for d in c.get("/peaks/near", params={"lat": lat, "lng": lng, "r": 5, "n": 1}).json()] == ["높은산"]
+    assert c.get("/peaks/near", params={"lat": lat, "lng": lng, "r": 80}).status_code == 400

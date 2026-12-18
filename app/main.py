@@ -5,6 +5,7 @@ import threading
 import time
 from contextlib import asynccontextmanager
 from datetime import datetime
+from functools import lru_cache
 from pathlib import Path
 
 import httpx
@@ -144,6 +145,19 @@ def label_tile(z: int, x: int, y: int):
         raise HTTPException(404, "타일 범위 밖")
     p = _disk_cached(TILE_DIR / "labels" / str(z) / str(x) / f"{y}.json", lambda: fetch_labels(z, x, y))
     return FileResponse(p, media_type="application/json", headers={"Cache-Control": "public, max-age=86400"})
+
+
+@app.get("/peaks/near")
+def peaks_near(lat: float, lng: float, r: float = 40, n: int = 30):
+    """3D 산 표시: 중심 반경 r km 안의 이름 있는 봉우리를 높은 순으로 n개. 중심은 약 500m 격자로 맞춰 캐시한다."""
+    if not (30 <= lat <= 45 and 120 <= lng <= 135 and 0 < r <= 50 and 0 < n <= 100):
+        raise HTTPException(400, "범위 밖")
+    return _peaks_near(round(lat / 0.005) * 0.005, round(lng / 0.005) * 0.005, r, n)
+
+
+@lru_cache(maxsize=256)
+def _peaks_near(lat, lng, r, n):
+    return labels.peaks_near(lat, lng, r, n, ofm_pbf)
 
 
 @app.get("/api/home")
