@@ -1048,7 +1048,9 @@ export async function enter({container, center, zoom, plan = null, markers = [],
   container.appendChild(canvas);
   container.appendChild(p.lab); container.appendChild(p.attr);
   const [cx, cy] = toMerc(center[0], center[1]);
-  const dist = canvas.clientHeight * mpp(zoom) / 2 / Math.tan(FOV / 2) * 1.2;
+  // 화면 중앙의 축척(m/화소)이 2D의 같은 줌과 같게. 전에는 1.2배 멀리 두고 줌 숫자에서만 1.2를 빼, 같은 "줌 12"인데
+  // 3D가 실제로는 0.26단계 멀었고 축척 막대와도 맞지 않았다
+  const dist = canvas.clientHeight * mpp(zoom) / 2 / Math.tan(FOV / 2);
   S = {canvas, gl, g: p.g, cache: new Map(), roots: [], free: Array.from({length: BASE_LAYERS}, (_, i) => BASE_LAYERS - 1 - i),
     elev: new Map(), efree: Array.from({length: LAYERS - 1}, (_, i) => LAYERS - 1 - i),   // 고도 층 0은 늘 0(ZERO_LAYER)
     markers, cursor: null, popup: null, pts: null, mvp: null, routeOrigin: null, routeBox: null,
@@ -1082,7 +1084,7 @@ export function exit() {
   if (!S) return null;
   const {cam, canvas, gl} = S;
   const r = {center: toLatLng(cam.x, cam.y),
-    zoom: Math.log2(2 * HALF / 256 / (cam.dist / 1.2 * 2 * Math.tan(FOV / 2) / canvas.clientHeight))};
+    zoom: Math.log2(2 * HALF / 256 / (cam.dist * 2 * Math.tan(FOV / 2) / canvas.clientHeight))};
   for (const c of [S.cache, S.elev]) for (const t of c.values()) t.ctrl?.abort();
   for (const u of S.uploads) u.mips?.forEach(b => b.close());
   closePopup();
@@ -1113,7 +1115,7 @@ export function showCursor(lngLat) {   // 고도 그래프 위 마우스 위치 
   render();
 }
 // 측정 도구(debug.js)가 MapLibre 지도처럼 다룰 수 있는 최소한의 겉면. zoom은 MapLibre 값(512px 타일 기준)
-const zoomOf = () => Math.log2(2 * HALF / 256 / (S.cam.dist / 1.2 * 2 * Math.tan(FOV / 2) / S.canvas.clientHeight)) - 1;
+const zoomOf = () => Math.log2(2 * HALF / 256 / (S.cam.dist * 2 * Math.tan(FOV / 2) / S.canvas.clientHeight)) - 1;
 export const getMap = () => S && (S.api ??= {
   on(t, f) { (S.ev[t] ??= new Set()).add(f); return this; },
   off(t, f) { S?.ev[t]?.delete(f); return this; },
@@ -1130,7 +1132,7 @@ export const getMap = () => S && (S.api ??= {
     render(); return this;
   },
 });
-const zoomNow = () => Math.log2(2 * HALF / 256 / (S.cam.dist / 1.2 * 2 * Math.tan(FOV / 2) / S.canvas.clientHeight));
+const zoomNow = () => Math.log2(2 * HALF / 256 / (S.cam.dist * 2 * Math.tan(FOV / 2) / S.canvas.clientHeight));
 // 화면 표시용: 줌(2D 지도와 같은 256px 기준, 2D↔3D 전환에 쓰는 값), 화면 중앙(카메라가 보는 지점)의 실제 m/화소, 기울기
 export function view() {
   if (!S) return null;

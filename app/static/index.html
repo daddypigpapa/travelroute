@@ -120,6 +120,19 @@
 // preferCanvas: 경로선(수천 점)·후보 마커를 SVG 대신 캔버스 한 장에 그려 이동·확대가 가볍다
 const map = L.map('map', {minZoom: 6, preferCanvas: true,
   maxBounds: [[24, 108], [48, 149]], maxBoundsViscosity: 1}).setView([36.3, 128.0], 7);
+// 3D에서 돌아오면 2D도 소수 줌(예: 12.6)일 수 있다. 그때 휠·버튼은 12.6+1=13.6을 반올림해 14로 건너뛰었다.
+// 소수 줌에서는 움직이는 쪽의 가장 가까운 정수(확대 13, 축소 12)로 가게 하고, 같은 줌으로 옮기기만 할 때는 그대로 둔다
+{
+  const limit = map._limitZoom;
+  map._limitZoom = function (z) {
+    const cur = this._zoom;
+    if (this.options.zoomSnap === 1 && cur != null && !Number.isInteger(cur)) {
+      if (z === cur) return cur;
+      z = z > cur ? Math.max(Math.ceil(cur), Math.floor(z)) : Math.min(Math.floor(cur), Math.ceil(z));
+    }
+    return limit.call(this, z);
+  };
+}
 // 타일은 우리 서버(/tiles)가 OSM에서 한 번 받아 디스크에 보관한 것을 준다 → 두 번째부터 즉시
 // 상세 타일은 대한민국 범위만 받고, 이웃 나라는 지명 없는 윤곽으로 그린다
 L.tileLayer('/tiles/{z}/{x}/{y}.png', {bounds: [[33.0, 124.5], [38.7, 131.0]], maxZoom: 19,
@@ -243,7 +256,8 @@ const app3d = window.app3d = {m3d: null, on: false,
     if (!app3d.on) return null;
     const v = app3d.m3d.exit();
     app3d.on = false; $('map3d').style.display = 'none'; $('to3d').textContent = '3D';
-    if (v) map.setView(v.center, v.zoom, {animate: false});
+    // 2D는 휠·버튼이 1단계씩이라 zoomSnap 1이다. 3D에서 돌아올 때만 반올림하지 않게 잠시 끈다(3D 12.6 → 2D 13이 되던 것)
+    if (v) { map.options.zoomSnap = 0; map.setView(v.center, v.zoom, {animate: false}); map.options.zoomSnap = 1; }
     drawRing2d();
     return v;
   }};
