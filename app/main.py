@@ -62,6 +62,7 @@ def fetch_base(z, x, y):
 
 
 def fetch_labels(z, x, y):
+    labels.REGION_DB = TILE_DIR / "region.sqlite"   # 지명이 광역·특별시·세종인지(카카오에 물은 결과, 영구 보관)
     return labels.to_json(labels.labels_of(ofm_pbf(z, x, y), z, x, y)).encode("utf-8")
 
 

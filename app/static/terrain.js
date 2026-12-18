@@ -661,15 +661,25 @@ function draw(now) {
 // 쓰고, 지명은 서버 /labels(OpenFreeMap 벡터 타일의 점)에서 받아 2D 캔버스에 화면을 향해 같은 크기로 그린다.
 // 지명 타일 단계는 그 자리 바탕 타일보다 한 단계 거칠게(벡터 타일은 512px 기준). 산에 가린 지명은 숨기고,
 // 겹치면 중요한 것(도시 → 읍면 → 마을, 같은 종류는 rank가 작은 것)만 남긴다
+const LAB_V = 2;   // 지명 자료 형식이 바뀌면 올린다(브라우저가 하루 보관)
 const LAB_MAX_Z = 14, LAB_INFLIGHT = 4, LAB_MAX = 150, HIDE_PER_FRAME = 20, HIDE_EVERY = 4;
 const LAB_KIND = {country: 0, ocean: 0, state: 1, province: 1, sea: 1, city: 2, town: 3, island: 4, village: 5, suburb: 5,
-  peak: 6, volcano: 6, lake: 6, bay: 6, saddle: 7, hamlet: 8, quarter: 8, neighbourhood: 9, isolated_dwelling: 9};
+  peak: 6, volcano: 6, lake: 6, bay: 6, saddle: 7, hamlet: 8, quarter: 8, neighbourhood: 9, isolated_dwelling: 9, borough: 4, road: 7};
 const LAB_STYLE = {   // [글자 크기 px, 굵기, 색]
   state: [15, 700, '#444'], province: [15, 700, '#444'], country: [16, 700, '#444'], sea: [14, 400, '#2b6a99'], ocean: [14, 400, '#2b6a99'],
   city: [15, 700, '#222'], town: [13, 600, '#333'], island: [12, 600, '#333'], village: [12, 400, '#333'], suburb: [12, 400, '#333'],
   peak: [11, 400, '#6b4423'], volcano: [11, 400, '#6b4423'], saddle: [11, 400, '#6b4423'],
   lake: [12, 400, '#2b6a99'], bay: [12, 400, '#2b6a99'], hamlet: [11, 400, '#555'], quarter: [11, 400, '#555'],
-  neighbourhood: [11, 400, '#555'], isolated_dwelling: [11, 400, '#555']};
+  neighbourhood: [11, 400, '#555'], isolated_dwelling: [11, 400, '#555'], borough: [13, 600, '#333'], road: [11, 400, '#5a5a5a']};
+// 행정 단위·도로명은 종류보다 이것을 따른다
+const ADMIN_STYLE = {gu: [13, 600, '#333'], em: [13, 600, '#333'], ri: [12, 400, '#333'], dong: [12, 400, '#444'], hamlet: [11, 400, '#555']};
+// 이 줌부터 보인다. 줌은 그 지명 자리의 줌: 화면 중앙 줌(우하단 표시)에서 카메라와의 거리가 중앙의 2배면 1 낮게, 절반이면 1 높게.
+// 도의 읍·면 11, 리 13. 광역·특별시·세종(m)의 구 12, 읍·면 14, 리 15. 동 15, 자연마을 16(구는 도의 일반구도 같게)
+// 도로명은 이름 끝으로만 나눈다: ~대로 13, ~로 14, ~길 17
+const minZoom = d => d.w ? {daero: 13, ro: 14, gil: 17}[d.w]
+  : d.a === 'em' ? (d.m ? 14 : 11) : d.a === 'ri' ? (d.m ? 15 : 13)
+  : d.a === 'gu' ? 12 : d.a === 'dong' ? 15 : d.a === 'hamlet' ? 16 : 0;
+const ROAD_GAP = 250;   // 같은 도로명은 화면에서 이만큼(px) 떨어져야 다시 쓴다
 const FONT = '"Malgun Gothic", "Apple SD Gothic Neo", sans-serif';
 
 function labTile(z, x, y) {
@@ -682,14 +692,14 @@ async function loadLabels(l) {
   const me = S;
   l.state = 1; S.labInflight++;
   try {
-    const r = await fetch(`/labels/${l.z}/${l.x}/${l.y}.json`);
+    const r = await fetch(`/labels/${l.z}/${l.x}/${l.y}.json?v=${LAB_V}`);
     const items = r.ok ? await r.json() : [];
     if (S !== me) return;
     l.items = items.map(d => {
-      const [x, y] = toMerc(d.lat, d.lng), st = LAB_STYLE[d.k];
+      const [x, y] = toMerc(d.lat, d.lng), st = ADMIN_STYLE[d.a] ?? LAB_STYLE[d.k];
       return {...d, x, y, id: `${d.n}@${d.lat.toFixed(3)},${d.lng.toFixed(3)}`, st,
         pri: LAB_KIND[d.k] * 1000 + (d.k === 'peak' ? 500 - Math.min(499, (d.e ?? 0) / 4) : d.r),
-        text: d.k === 'peak' && d.e ? `${d.n} ${d.e}m` : d.n};
+        text: d.k === 'peak' && d.e ? `${d.n} ${d.e}m` : d.n, zmin: minZoom(d)};
     });
     l.state = 2;
   } catch (e) {
@@ -738,23 +748,27 @@ function drawLabels(out, eye) {
   const seen = new Set(), cand = [];
   for (const l of use) for (const d of l.items) if (!seen.has(d.id)) { seen.add(d.id); cand.push(d); }
   cand.sort((a, b) => a.pri - b.pri);
-  const boxes = [], far = S.cam.dist * 6;
+  const boxes = [], far = S.cam.dist * 6, zc = zoomNow(), roads = new Map();
   let n = 0, budget = HIDE_PER_FRAME;
   for (const d of cand) {
     if (n >= LAB_MAX) break;
     if (d.ghV !== S.elevV) { d.gh = heightAt(d.x, d.y); d.ghV = S.elevV; }   // 지면 높이는 고도 타일이 바뀔 때만 다시
     const p = [d.x - S.cam.x, d.y - S.cam.y, (d.gh + 2) * S.zScale];
-    if (Math.hypot(p[0] - eye[0], p[1] - eye[1], p[2] - eye[2]) > far) continue;
+    const de = Math.hypot(p[0] - eye[0], p[1] - eye[1], p[2] - eye[2]);
+    if (de > far) continue;
+    if (d.zmin && zc - Math.log2(de / S.cam.dist) < d.zmin) continue;   // 그 자리 줌이 모자라면 아직 안 보인다
     const s = project(p);
     if (!s || s[0] < -50 || s[0] > W + 50 || s[1] < 0 || s[1] > H + 20) continue;
     if (d.spr?.dpr !== dpr) d.spr = sprite(d, dpr);
     const sp = d.spr, b = [s[0] - sp.w / 2, s[1] - sp.h, s[0] + sp.w / 2, s[1]];
     if (b[0] < 0 || b[2] > W || b[1] < 0 || b[3] > H) continue;   // 화면 가장자리에서 잘리는 글자는 그리지 않는다
     if (boxes.some(o => b[0] < o[2] && b[2] > o[0] && b[1] < o[3] && b[3] > o[1])) continue;
+    if (d.w && roads.get(d.n)?.some(q => Math.hypot(q[0] - s[0], q[1] - s[1]) < ROAD_GAP)) continue;   // 같은 도로명이 가까이 또
     // 산에 가렸는지: 한 프레임에 HIDE_PER_FRAME개까지만 새로 재고, 나머지는 몇 프레임 전 결과를 쓴다
     if (d.hidF == null || (S.frame - d.hidF >= HIDE_EVERY && budget > 0)) { d.hid = hidden(p, eye); d.hidF = S.frame; budget--; }
     if (d.hid) continue;
     boxes.push(b); n++;
+    if (d.w) { if (!roads.has(d.n)) roads.set(d.n, []); roads.get(d.n).push(s); }
     ctx.drawImage(sp.c, b[0], b[1], sp.w, sp.h);
   }
   S.lab.shown = n;
@@ -984,11 +998,12 @@ export const getMap = () => S && (S.api ??= {
     render(); return this;
   },
 });
+const zoomNow = () => Math.log2(2 * HALF / 256 / (S.cam.dist / 1.2 * 2 * Math.tan(FOV / 2) / S.canvas.clientHeight));
 // 화면 표시용: 줌(2D 지도와 같은 256px 기준, 2D↔3D 전환에 쓰는 값), 화면 중앙(카메라가 보는 지점)의 실제 m/화소, 기울기
 export function view() {
   if (!S) return null;
   const {cam, canvas} = S, [lat, lng] = toLatLng(cam.x, cam.y);
-  return {zoom: Math.log2(2 * HALF / 256 / (cam.dist / 1.2 * 2 * Math.tan(FOV / 2) / canvas.clientHeight)), lat, lng,
+  return {zoom: zoomNow(), lat, lng,
     mpp: cam.dist * 2 * Math.tan(FOV / 2) / canvas.clientHeight * Math.cos(lat * Math.PI / 180), pitch: cam.pitch * 180 / Math.PI};
 }
 // 디버그: 그린 타일 수, 건너뛴(컬링) 수, 확대 단계별 개수, 받는 중, 캐시

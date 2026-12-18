@@ -6,21 +6,26 @@
 """
 import json
 import math
+import sqlite3
 import struct
 import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 
-from . import net
+import httpx
+
+from . import net, providers
 
 TILEJSON = "https://tiles.openfreemap.org/planet"
 LABEL_MAX_Z = 14                     # OpenFreeMap 벡터 타일의 가장 세밀한 단계
-LAYERS = ("place", "mountain_peak", "water_name")
+LAYERS = ("place", "mountain_peak", "water_name", "transportation_name")
 
 # 우선순위(작을수록 먼저 그린다). 같은 종류 안에서는 rank가 작은 것이 먼저
 KIND = {
     "country": 0, "state": 1, "province": 1, "city": 2, "town": 3, "island": 4,
     "village": 5, "suburb": 5, "peak": 6, "lake": 6, "bay": 6, "sea": 1, "ocean": 0,
     "hamlet": 8, "quarter": 8, "neighbourhood": 9, "isolated_dwelling": 9, "volcano": 6, "saddle": 7,
+    "borough": 4, "road": 7,
 }
 
 
@@ -80,8 +85,27 @@ def _value(b):
     return None
 
 
+def _zz(n):
+    return (n >> 1) ^ -(n & 1)
+
+
+def _lines(geom):
+    """선 명령(MoveTo 1, LineTo 2)을 조각별 점 목록으로."""
+    parts, x, y, i = [], 0, 0, 0
+    while i < len(geom):
+        cmd, cnt = geom[i] & 7, geom[i] >> 3
+        i += 1
+        for _ in range(cnt):
+            x += _zz(geom[i]); y += _zz(geom[i + 1]); i += 2
+            if cmd == 1:
+                parts.append([(x, y)])
+            elif parts:
+                parts[-1].append((x, y))
+    return [p for p in parts if len(p) > 1]
+
+
 def decode(pbf, want=LAYERS):
-    """{층 이름: [(속성 dict, (x, y) 타일 안 0~1)]}. 점(형 1)의 첫 점만."""
+    """{층 이름: [(속성 dict, 점 (x, y) 또는 선 [[(x, y)…]…])]}, 좌표는 타일 안 0~1. 점은 첫 점만."""
     out = {}
     for f, t, layer in _fields(pbf):
         if f != 3:
@@ -110,12 +134,14 @@ def decode(pbf, want=LAYERS):
                     gtype = v
                 elif g == 4:
                     geom = _packed(v)
-            if gtype != 1 or len(geom) < 3:
+            if len(geom) < 3 or gtype not in (1, 2):
                 continue
-            zz = lambda n: (n >> 1) ^ -(n & 1)
-            x, y = zz(geom[1]), zz(geom[2])
             props = {keys[tags[k]]: vals[tags[k + 1]] for k in range(0, len(tags) - 1, 2)}
-            rows.append((props, (x / extent, y / extent)))
+            if gtype == 1:
+                x, y = _zz(geom[1]), _zz(geom[2])
+                rows.append((props, (x / extent, y / extent)))
+            else:   # 선(도로): 조각마다 점 목록, 타일 안 0~1
+                rows.append((props, [[(u / extent, v / extent) for u, v in part] for part in _lines(geom)]))
     return out
 
 
@@ -127,11 +153,147 @@ def _lnglat(z, x, y, u, v):
     return round(lat, 6), round(lng, 6)
 
 
+# --- 행정 단위: 이름 끝 글자로 나눈다(OSM 분류는 구가 suburb·borough로 갈리고 동이 village에도 있다) ----------
+def admin_of(cls, name):
+    """구 gu, 읍·면 em, 리 ri, 동(·가) dong, 자연마을 hamlet. 해당 없으면 None."""
+    last = name[-1:]
+    if cls in ("suburb", "borough", "quarter", "neighbourhood", "village", "town", "hamlet"):
+        if last == "구":
+            return "gu"
+        if last in ("읍", "면") and cls in ("town", "village"):
+            return "em"
+        if last == "리" and cls in ("village", "hamlet"):
+            return "ri"
+        if last in ("동", "가"):
+            return "dong"
+        if cls == "hamlet":
+            return "hamlet"
+    return None
+
+
+def road_of(name):
+    """도로명 끝: 대로 daero, 로 ro, 길 gil. 그 밖(나들목·분기점·교량 이름 등)은 None."""
+    if name.endswith("대로"):
+        return "daero"
+    if name.endswith("로"):
+        return "ro"
+    if name.endswith("길"):
+        return "gil"
+    return None
+
+
+# --- 도(道)인가 광역·특별시·세종인가: 읍면·리를 표시하는 줌이 다르다 ----------------------------------
+# 광역·특별시·세종의 넉넉한 범위(남, 서, 북, 동). 이 밖은 모두 도라서 묻지 않는다.
+# 안쪽 점만 카카오 좌표→행정구역 API로 시도를 묻고 디스크(REGION_DB)에 영구 보관한다
+METRO_BOXES = [
+    (37.38, 126.70, 37.75, 127.25),   # 서울
+    (34.85, 128.70, 35.45, 129.35),   # 부산
+    (35.55, 128.30, 36.40, 128.90),   # 대구(군위 포함)
+    (36.90, 124.50, 38.05, 126.85),   # 인천(강화·옹진 섬 포함)
+    (35.00, 126.60, 35.30, 127.05),   # 광주
+    (36.15, 127.20, 36.55, 127.60),   # 대전
+    (35.30, 128.90, 35.75, 129.50),   # 울산
+    (36.38, 127.10, 36.76, 127.45),   # 세종
+]
+REGION_DB = None   # main이 정한다(tile_cache/region.sqlite)
+_region_lock = threading.Lock()
+
+
+def _in_metro_box(lat, lng):
+    return any(s <= lat <= n and w <= lng <= e for s, w, n, e in METRO_BOXES)
+
+
+def kakao_sido(lat, lng):
+    r = httpx.get("https://dapi.kakao.com/v2/local/geo/coord2regioncode.json", params={"x": lng, "y": lat},
+                  headers=providers._kakao_headers(), timeout=10, verify=providers._VERIFY)
+    r.raise_for_status()
+    docs = r.json().get("documents") or []
+    return docs[0]["region_1depth_name"] if docs else ""
+
+
+region_lookup = kakao_sido   # 시험에서 바꿔 끼운다
+
+
+def _db():
+    REGION_DB.parent.mkdir(parents=True, exist_ok=True)
+    c = sqlite3.connect(REGION_DB, timeout=30)
+    c.execute("CREATE TABLE IF NOT EXISTS sido (k TEXT PRIMARY KEY, name TEXT)")
+    return c
+
+
+def metro_flags(points):
+    """[(lat, lng)] → [True(광역·특별시·세종) | False(도)]. 범위 밖은 바로 False, 안쪽은 캐시 또는 카카오.
+    키가 없거나 묻기에 실패한 점은 도로 본다(저장하지 않아 다음에 다시 묻는다)."""
+    keys = [f"{lat:.4f},{lng:.4f}" if _in_metro_box(lat, lng) else None for lat, lng in points]
+    ask = sorted({k for k in keys if k})
+    names = {}
+    if ask and REGION_DB:
+        with _region_lock:
+            c = _db()
+            try:
+                for i in range(0, len(ask), 500):
+                    chunk = ask[i:i + 500]
+                    names.update(c.execute(f"SELECT k, name FROM sido WHERE k IN ({','.join('?' * len(chunk))})", chunk))
+            finally:
+                c.close()
+        miss = [k for k in ask if k not in names]
+        if miss:
+            def one(k):
+                try:
+                    return k, region_lookup(*map(float, k.split(",")))
+                except (providers.MissingKey, httpx.HTTPError, KeyError, ValueError):
+                    return k, None
+            with ThreadPoolExecutor(8) as ex:
+                got = [(k, n) for k, n in ex.map(one, miss) if n is not None]
+            names.update(got)
+            if got:
+                with _region_lock:
+                    c = _db()
+                    try:
+                        c.executemany("INSERT OR REPLACE INTO sido VALUES (?, ?)", got)
+                        c.commit()
+                    finally:
+                        c.close()
+    metro = lambda n: bool(n) and n.endswith(("광역시", "특별시", "특별자치시"))
+    return [bool(k) and metro(names.get(k, "")) for k in keys]
+
+
+def _road_point(parts):
+    """가장 긴 조각의 길이 중간 지점과 그 조각 길이(타일 단위)."""
+    best, blen = None, -1.0
+    for pts in parts:
+        segs = [math.dist(a, b) for a, b in zip(pts, pts[1:])]
+        if sum(segs) > blen:
+            best, blen = (pts, segs), sum(segs)
+    pts, segs = best
+    half, acc = blen / 2, 0.0
+    for (a, b), d in zip(zip(pts, pts[1:]), segs):
+        if acc + d >= half and d > 0:
+            t = (half - acc) / d
+            return (a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t), blen
+        acc += d
+    return pts[0], blen
+
+
 def labels_of(pbf, z, x, y):
-    """[{n: 이름, k: 종류, r: 순위, lat, lng, e: 고도(봉우리)}] 우선순위 순서. 한글 이름이 있으면 그것을 쓴다."""
-    out = []
+    """[{n: 이름, k: 종류, r: 순위, lat, lng, e: 고도(봉우리), a: 행정 단위, m: 광역시 여부, w: 도로명 종류}]
+    우선순위 순서. 한글 이름이 있으면 그것을 쓴다. 도로명은 이름마다 타일 안에서 가장 긴 조각의 가운데 한 곳."""
+    out, roads = [], {}
     for layer, rows in decode(pbf).items():
-        for p, (u, v) in rows:
+        if layer == "transportation_name":
+            for p, parts in rows:
+                name = p.get("name:ko") or p.get("name")
+                kind = road_of(name or "")
+                if not kind or not isinstance(parts, list) or not parts:
+                    continue
+                (u, v), ln = _road_point(parts)
+                if 0 <= u < 1 and 0 <= v < 1 and ln > roads.get(name, (0, None))[0]:
+                    roads[name] = (ln, (kind, u, v))
+            continue
+        for p, pt in rows:
+            if not isinstance(pt, tuple):
+                continue   # 지명 층의 선·면은 쓰지 않는다
+            u, v = pt
             if not (0 <= u < 1 and 0 <= v < 1):
                 continue   # 타일 바깥 여백(buffer)의 점은 이웃 타일이 낸다
             name = p.get("name:ko") or p.get("name")
@@ -144,7 +306,17 @@ def labels_of(pbf, z, x, y):
             d = {"n": name, "k": kind, "r": int(p.get("rank") or 0), "lat": lat, "lng": lng}
             if layer == "mountain_peak" and p.get("ele") is not None:
                 d["e"] = int(p["ele"])
+            a = admin_of(kind, name)
+            if a:
+                d["a"] = a
             out.append(d)
+    for name, (_, (kind, u, v)) in roads.items():
+        lat, lng = _lnglat(z, x, y, u, v)
+        out.append({"n": name, "k": "road", "r": 0, "lat": lat, "lng": lng, "w": kind})
+    need = [d for d in out if d.get("a") in ("em", "ri")]   # 줌 규칙이 도와 광역시에서 다른 것만 묻는다
+    for d, m in zip(need, metro_flags([(d["lat"], d["lng"]) for d in need])):
+        if m:
+            d["m"] = 1
     out.sort(key=lambda d: (KIND[d["k"]], d["r"], -d.get("e", 0)))
     return out
 

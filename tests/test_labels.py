@@ -95,3 +95,38 @@ def test_basemap_water_with_island_hole():
     img = Image.open(io.BytesIO(basemap.render(12, 0, 0, lambda z, x, y: pbf))).convert("RGB")
     assert img.getpixel((40, 40)) == (0xaa, 0xd3, 0xdf)          # 물
     assert img.getpixel((128, 128)) == (0xf2, 0xef, 0xe9)   # 섬(구멍): 바탕색
+
+
+def test_admin_and_road_kinds_by_name():
+    assert labels.admin_of("town", "현풍읍") == "em" and labels.admin_of("town", "개진면") == "em"
+    assert labels.admin_of("village", "향호리") == "ri" and labels.admin_of("village", "신암동") == "dong"
+    assert labels.admin_of("borough", "중구") == "gu" and labels.admin_of("suburb", "수성구") == "gu"
+    assert labels.admin_of("quarter", "동인동1가") == "dong" and labels.admin_of("city", "강릉시") is None
+    assert [labels.road_of(n) for n in ("중앙대로", "동성로", "대봉로47길", "금호분기점")] == ["daero", "ro", "gil", None]
+
+
+def test_metro_flags_ask_only_inside_metro_boxes_and_cache(monkeypatch, tmp_path):
+    monkeypatch.setattr(labels, "REGION_DB", tmp_path / "region.sqlite")
+    asked = []
+    def fake(lat, lng):
+        asked.append((lat, lng))
+        return "대구광역시" if lng < 128.47 else "경상북도"
+    monkeypatch.setattr(labels, "region_lookup", fake)
+    pts = [(35.6900, 128.4500), (35.7000, 128.4800), (37.8000, 128.9000)]   # 달성, 경북(범위 안), 강릉(범위 밖)
+    assert labels.metro_flags(pts) == [True, False, False]
+    assert len(asked) == 2                       # 범위 밖(강릉)은 묻지 않는다
+    assert labels.metro_flags(pts) == [True, False, False]
+    assert len(asked) == 2                       # 두 번째는 디스크 캐시
+    def fail(lat, lng):
+        raise labels.providers.MissingKey("kakao_rest_api")
+    monkeypatch.setattr(labels, "region_lookup", fail)
+    assert labels.metro_flags([(35.80, 128.55)]) == [False]   # 키가 없으면 도로 본다
+
+
+def test_road_names_one_point_per_name(monkeypatch, tmp_path):
+    monkeypatch.setattr(labels, "REGION_DB", tmp_path / "region.sqlite")
+    keys = ["name:ko", "class"]
+    roads = _layer("transportation_name", keys, ["중앙대로", "minor", "금호분기점"],
+                   [([0, 0, 1, 1], 2, 0, 0), ([0, 0, 1, 1], 2, 0, 0), ([0, 2, 1, 1], 2, 0, 0)])
+    out = labels.labels_of(roads, 14, 13954, 6467)
+    assert [(d["n"], d["k"], d["w"]) for d in out] == [("중앙대로", "road", "daero")]
