@@ -16,6 +16,7 @@
   #map3d { display: none; z-index: 1000; }
   #ctl { position: absolute; top: 10px; right: 10px; z-index: 1001; display: flex; gap: 4px; }
   #ctl button, #ctl select { width: auto; margin: 0; padding: 4px 10px; }
+  #hw[aria-pressed="true"] { background: #fce7ec; border-color: #c8385a; color: #9f1239; }
   #ring[aria-pressed="true"] { background: #fee2e2; border-color: #dc2626; color: #b91c1c; }
   #profile { height: 120px; border-top: 1px solid #ddd; box-sizing: border-box; }
   .country { color: #8d7b93; font-size: 15px; white-space: nowrap; }
@@ -111,7 +112,7 @@
 </div></div>
 <div id="main">
   <div id="wrap"><div id="map"></div><div id="map3d"></div>
-    <div id="ctl"><button id="ring" aria-pressed="false" title="시험용: 산 표시 반경 원 (줌 10 이상)">◎ 반경</button><button id="to3d">3D</button>
+    <div id="ctl"><button id="hw" aria-pressed="true" title="3D에서 고속도로를 따로 또렷하게 (줌 10 이상)">고속도로</button><button id="ring" aria-pressed="false" title="시험용: 산 표시 반경 원 (줌 10 이상)">◎ 반경</button><button id="to3d">3D</button>
       <select id="exag" title="고도 과장"><option>1.0</option><option selected>1.5</option><option>2.0</option></select></div>
     <div id="zs"><span class="num" id="zsZoom"></span><span><div class="bar" id="zsBar"></div><span class="num" id="zsLen"></span></span></div></div>
   <div id="profile"></div>
@@ -235,7 +236,7 @@ const app3d = window.app3d = {m3d: null, on: false,
     app3d.m3d ??= await import(ENGINE_3D);
     app3d.on = true; $('map3d').style.display = 'block'; $('to3d').textContent = '2D';
     const c = map.getCenter(), plan = o.center ? null : lastPlan;
-    app3d.m3d.setRadiusCircle?.(ringOn); drawRing2d();
+    app3d.m3d.setRadiusCircle?.(ringOn); app3d.m3d.setHighways?.(hwOn); drawRing2d();
     await app3d.m3d.enter({container: $('map3d'), center: o.center || [c.lat, c.lng], zoom: o.zoom ?? map.getZoom(),
       plan, markers: planMarkers(plan), exaggeration: Number($('exag').value)});
   },
@@ -263,7 +264,8 @@ function viewNow() {
 }
 // 시험용 반경 원(오른쪽 위 ◎): 3D 산 표시 규칙의 반경. 줌 10 → 40km, 10.9 → 20km, 11.9 → 10km, 12.8 → 5km, 10 미만은 없음
 const radiusKm = z => z < 10 ? 0 : z < 10.9 ? 40 : z < 11.9 ? 20 : z < 12.8 ? 10 : 5;
-let ringOn = false;
+let ringOn = false, hwOn = true;
+$('hw').onclick = () => { hwOn = !hwOn; $('hw').setAttribute('aria-pressed', String(hwOn)); app3d.m3d?.setHighways?.(hwOn); };
 const ring2d = L.circle([0, 0], {radius: 1, color: '#dc2626', weight: 2, dashArray: '8 5', fill: false, interactive: false});
 function drawRing2d() {
   const R = radiusKm(map.getZoom());

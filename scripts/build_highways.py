@@ -1,0 +1,192 @@
+"""남한 고속도로 본선을 3D에 따로 그릴 가벼운 선 모델로 만든다 → app/static/highways.bin
+
+내장 원자료(tile_cache/osm/korea.mbtiles, OpenMapTiles)의 z14 transportation 층에서 class=motorway이고
+램프가 아닌 선만 모은다. 타일 경계·속성 변화로 잘린 조각(약 2.3만)을 같은 종류(보통·다리·터널)끼리 끝점으로
+이어 붙이고(보통·다리는 한 줄로, 터널은 따로 그리므로 따로. 약 6천 줄), 구간(보통·다리)마다 10m(메르카토르, 실제 약 8m) 허용 오차로 점을 줄인다(약 8만 → 3만 점).
+높이는 고도 타일(z11, 3D 지형과 같은 자료)에서 뽑되, 다리·터널은 양 끝 높이를 곧게 잇는다(다리는 계곡 위로,
+터널은 산 속으로). 남한 경계(south-korea.poly) 밖 선은 뺀다.
+
+파일(리틀 엔디언): u32 줄 수 L, u32 점 수 P, u8 종류[L](0 지상·다리, 2 터널, 4바이트로 채움),
+u32 점 개수[L], i32 [x, y, z] × P (x·y: 웹 메르카토르 m, z: 0.1m)
+
+    .venv/Scripts/python scripts/build_highways.py
+"""
+import collections
+import gzip
+import math
+import sqlite3
+import struct
+import sys
+from pathlib import Path
+
+import numpy as np
+
+ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT))
+from app import basemap, dem, localtiles  # noqa: E402
+
+OSM = ROOT / "tile_cache" / "osm"
+OUT = ROOT / "app" / "static" / "highways.bin"
+Z, TOL, DEM_Z = 14, 10.0, 11
+R = 6378137.0
+HALF = math.pi * R
+KIND = {None: 0, "bridge": 1, "tunnel": 2}   # ford 등 나머지는 보통
+
+
+def segments():
+    db = sqlite3.connect(OSM / "korea.mbtiles")
+    W = 2 * HALF
+    out = []
+    for x, row, data in db.execute("SELECT tile_column, tile_row, tile_data FROM tiles WHERE zoom_level=?", (Z,)):
+        if data[:2] == b"\x1f\x8b":
+            data = gzip.decompress(data)
+        layers, ext = basemap.decode_all(data)
+        y = (1 << Z) - 1 - row
+        s = W / (1 << Z) / ext
+        for p, g, rings in layers.get("transportation", []):
+            if p.get("class") != "motorway" or g != 2 or p.get("ramp"):
+                continue
+            k = KIND.get(p.get("brunnel"), 0)
+            for r in rings:
+                # 타일 완충 구역에 걸친 점은 버린다(이웃 타일과 겹침). 경계의 끊김은 아래 이어 붙이기가 메운다
+                pts = [((x * ext + px) * s - HALF, HALF - (y * ext + py) * s)
+                       for px, py in r if -2 <= px <= ext + 2 and -2 <= py <= ext + 2]
+                if len(pts) > 1:
+                    out.append((k, pts))
+    return out
+
+
+def chain(segs):
+    """[(무리, [(x, y, 종류)])]. 무리 0 = 보통·다리(한 줄로), 2 = 터널"""
+    key = lambda p: (round(p[0] / 3), round(p[1] / 3))   # 3m 격자로 끝점을 맞춘다
+    grp = lambda k: 2 if k == 2 else 0
+    ends = collections.defaultdict(list)
+    for i, (k, sg) in enumerate(segs):
+        ends[(grp(k), key(sg[0]))].append(i)
+        ends[(grp(k), key(sg[-1]))].append(i)
+    used = [False] * len(segs)
+
+    def grow(g, line):
+        while True:
+            e = ends[(g, key(line[-1]))]
+            nxt = [j for j in e if not used[j]]
+            if len(e) != 2 or not nxt:   # 갈림목(3갈래 이상)이나 끝에서 멈춘다
+                return line
+            j = nxt[0]
+            used[j] = True
+            k, sg = segs[j]
+            sg = sg if key(sg[0]) == key(line[-1]) else sg[::-1]
+            line += [(x, y, k) for x, y in sg[1:]]
+
+    lines = []
+    for i, (k, sg) in enumerate(segs):
+        if used[i]:
+            continue
+        used[i] = True
+        g = grp(k)
+        line = grow(g, [(x, y, k) for x, y in sg])
+        lines.append((g, grow(g, line[::-1])))
+    return lines
+
+
+def runs(line):
+    """같은 종류가 이어지는 구간들 [(종류, 점들)]. 이웃 구간은 경계 점을 함께 갖는다(점은 다음 구간의 종류를 따른다)"""
+    out, start = [], 0
+    for i in range(1, len(line) + 1):
+        if i == len(line) or line[i][2] != line[start + 1 if start + 1 < len(line) else start][2]:
+            k = line[min(start + 1, len(line) - 1)][2]
+            out.append((k, [(x, y) for x, y, _ in line[start:i]]))
+            start = i - 1
+            if i == len(line):
+                break
+    return [r for r in out if len(r[1]) > 1]
+
+
+def simplify(pts, tol):
+    keep = {0, len(pts) - 1}
+    st = [(0, len(pts) - 1)]
+    while st:
+        a, b = st.pop()
+        (ax, ay), (bx, by) = pts[a], pts[b]
+        dx, dy = bx - ax, by - ay
+        L = math.hypot(dx, dy) or 1e-9
+        best, bi = 0.0, -1
+        for i in range(a + 1, b):
+            d = abs(dy * (pts[i][0] - ax) - dx * (pts[i][1] - ay)) / L
+            if d > best:
+                best, bi = d, i
+        if best > tol:
+            keep.add(bi)
+            st += [(a, bi), (bi, b)]
+    return [pts[i] for i in sorted(keep)]
+
+
+_dem = {}
+
+
+def height(x, y):
+    n = 1 << DEM_Z
+    gx = (x + HALF) / (2 * HALF) * n * 256 - 0.5
+    gy = (HALF - y) / (2 * HALF) * n * 256 - 0.5
+    x0, y0 = math.floor(gx), math.floor(gy)
+    fx, fy = gx - x0, gy - y0
+
+    def px(ix, iy):
+        t = (ix // 256, iy // 256)
+        if t not in _dem:
+            try:
+                _dem[t] = dem._meters(DEM_Z, *t)
+            except Exception:   # 고도 자료가 없는 타일(바다 등)
+                _dem[t] = np.zeros((256, 256))
+        return max(0.0, float(_dem[t][iy % 256, ix % 256]))
+
+    return ((px(x0, y0) * (1 - fx) + px(x0 + 1, y0) * fx) * (1 - fy)
+            + (px(x0, y0 + 1) * (1 - fx) + px(x0 + 1, y0 + 1) * fx) * fy)
+
+
+def heights(k, pts):
+    if k == 0:
+        return [height(x, y) for x, y in pts]
+    a, b = height(*pts[0]), height(*pts[-1])   # 다리·터널: 양 끝(지면)을 길이 비율로 곧게
+    d = [0.0]
+    for i in range(1, len(pts)):
+        d.append(d[-1] + math.dist(pts[i - 1], pts[i]))
+    return [a + (b - a) * (t / (d[-1] or 1)) for t in d]
+
+
+def to_lnglat(x, y):
+    return x / R * 180 / math.pi, (2 * math.atan(math.exp(y / R)) - math.pi / 2) * 180 / math.pi
+
+
+def main():
+    localtiles.POLY = OSM / "south-korea.poly"
+    segs = segments()
+    lines = chain(segs)
+    out = []
+    for g, line in lines:
+        if not localtiles.inside(*to_lnglat(*line[len(line) // 2][:2])):
+            continue
+        pts, hs = [], []
+        for k, run in runs(line):   # 구간마다 줄이고 높이를 붙인다(다리는 양 끝을 곧게). 경계 점은 한 번만
+            run = simplify(run, TOL)
+            h = heights(k, run)
+            if pts:
+                run, h = run[1:], h[1:]
+            pts += run
+            hs += h
+        out.append((g, pts, hs))
+    n = sum(len(p) for _, p, _ in out)
+    buf = bytearray(struct.pack("<II", len(out), n))
+    buf += bytes(k for k, _, _ in out)
+    buf += bytes(-len(out) % 4)
+    buf += struct.pack(f"<{len(out)}I", *(len(p) for _, p, _ in out))
+    xyz = [v for _, p, h in out for (x, y), z in zip(p, h) for v in (round(x), round(y), round(z * 10))]
+    buf += struct.pack(f"<{len(xyz)}i", *xyz)
+    OUT.write_bytes(buf)
+    kinds = collections.Counter(k for k, _, _ in out)
+    print(f"조각 {len(segs)} → 줄 {len(out)} (지상·다리 {kinds[0]}, 터널 {kinds[2]}), 점 {n}, "
+          f"{len(buf) / 1024:.0f}KB (gzip {len(gzip.compress(bytes(buf))) / 1024:.0f}KB) → {OUT.relative_to(ROOT)}")
+
+
+if __name__ == "__main__":
+    main()

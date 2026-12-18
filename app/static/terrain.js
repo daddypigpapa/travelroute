@@ -82,7 +82,13 @@ precision highp float;
 layout(location=0) in vec3 aP; layout(location=1) in vec3 aPrev; layout(location=2) in vec3 aNext;
 layout(location=3) in float aSide;
 uniform mat4 uMVP; uniform vec2 uOff, uRes; uniform float uZ, uLift, uHalf;
-vec4 clip(vec3 p) { return uMVP * vec4(p.xy + uOff, p.z * uZ + uLift, 1.0); }
+// uPull: 점을 눈 쪽으로 시선을 따라 그 비율만큼 당긴다. 화면 위치는 그대로이고 깊이만 앞선다.
+// 멀리서 보면 지형이 거칠게 그려져 실제 높이의 선이 산등성이에 묻히므로(고속도로), 거리에 비례해 앞세운다. 경로는 0
+uniform vec3 uEye; uniform float uPull;
+vec4 clip(vec3 p) {
+  vec3 w = vec3(p.xy + uOff, p.z * uZ + uLift);
+  return uMVP * vec4(uEye + (w - uEye) * (1.0 - uPull), 1.0);
+}
 void main() {
   vec4 c = clip(aP), a = clip(aPrev), b = clip(aNext);
   vec2 s = c.xy / c.w * uRes, sa = a.xy / a.w * uRes, sb = b.xy / b.w * uRes;
@@ -246,17 +252,86 @@ function setup(gl) {
   };
   const route = {prog: compile(gl, VS_ROUTE, FS_COLOR), vao: gl.createVertexArray(), buf: gl.createBuffer(), n: 0};
   gl.bindVertexArray(route.vao); attrs(route.buf, [3, 3, 3, 1], 10);
-  Object.assign(route, U(route.prog, 'uMVP', 'uOff', 'uRes', 'uZ', 'uLift', 'uHalf', 'uColor'));
+  Object.assign(route, U(route.prog, 'uMVP', 'uOff', 'uRes', 'uZ', 'uLift', 'uHalf', 'uColor', 'uEye', 'uPull'));
+  const hw = {vao: gl.createVertexArray(), buf: gl.createBuffer(), n: 0, nGround: 0};   // 고속도로: 경로 띠와 같은 셰이더
+  gl.bindVertexArray(hw.vao); attrs(hw.buf, [3, 3, 3, 1], 10);
   const pts = {prog: compile(gl, VS_PT, FS_PT), vao: gl.createVertexArray(), buf: gl.createBuffer()};
   gl.bindVertexArray(pts.vao); attrs(pts.buf, [3, 4, 4], 11);
   Object.assign(pts, U(pts.prog, 'uMVP'));
   gl.bindVertexArray(null);
-  return {prog, vao, meshes, inst, route, pts, uMVP: gl.getUniformLocation(prog, 'uMVP'), uZ: gl.getUniformLocation(prog, 'uZ'),
+  return {prog, vao, meshes, inst, route, hw, pts, uMVP: gl.getUniformLocation(prog, 'uMVP'), uZ: gl.getUniformLocation(prog, 'uZ'),
     uCells: gl.getUniformLocation(prog, 'uCells')};
 }
 
 // --- 경로·후보 ---
 // 경로 고도는 /api/plan의 profile(60m 간격, z11 쌍선형)을 쓴다. 없으면 지금 GPU에 있는 타일에서 읽는다
+// --- 고속도로(남한 본선, scripts/build_highways.py가 만든 highways.bin) ---
+// 줌 10부터 경로 띠와 같은 방식(화면에서 늘 같은 두께)으로 바탕 그림 위에 따로 그린다. 한 번 받으면 남한 전체가
+// 들어 있어(약 4만 점, 띠 삼각형 약 10만) 확대 중에도 흐려지지 않는다. 지상·다리는 지형에 가리면 안 보이고,
+// 터널은 산을 뚫고 흐리게 보인다. 줄과 줄 사이는 퇴화 삼각형으로 이어 그리기 한 번(지상·다리), 한 번(터널)
+const HW_ZOOM = 10, HW_ORIGIN = [14.2e6, 4.3e6];   // 띠 좌표는 이 점 기준(f32 정밀도)
+const HW_FILL = hex('#e892a2'), HW_CASE = hex('#c8385a');   // 바탕 지도의 고속도로 색(basemap.py)
+const HW_PULL = 0.004;
+let HIGHWAYS = null, HW_ON = true;
+export function setHighways(on) { HW_ON = !!on; if (S) render(); }
+function loadHighways() {
+  HIGHWAYS ??= fetch('/static/highways.bin?v=1').then(r => r.arrayBuffer()).then(buf => {
+    const dv = new DataView(buf), L = dv.getUint32(0, true), P = dv.getUint32(4, true);
+    const kinds = new Uint8Array(buf, 8, L), o = 8 + L + (-L & 3);
+    const counts = new Uint32Array(buf.slice(o, o + L * 4)), xyz = new Int32Array(buf.slice(o + L * 4, o + L * 4 + P * 12));
+    const lines = [];
+    for (let i = 0, k = 0; i < L; k += counts[i] * 3, i++) lines.push({tunnel: kinds[i] === 2, a: k, n: counts[i]});
+    lines.sort((a, b) => a.tunnel - b.tunnel);   // 지상·다리 먼저, 터널 뒤로
+    return {lines, xyz};
+  }).catch(e => { console.warn('고속도로 자료를 못 읽음', e); return null; });
+  return HIGHWAYS;
+}
+function buildHighways(d) {
+  const {gl} = S, h = S.g.hw;
+  if (h.n || !d) return;   // 문맥이 살아 있는 동안 한 번만 만든다
+  let total = 0;
+  for (const l of d.lines) total += l.n * 2 + 2;
+  const v = new Float32Array(total * 10), [ox, oy] = HW_ORIGIN, xyz = d.xyz;
+  let k = 0;
+  const put = (i, side, line) => {
+    const p = j => { const q = line.a + Math.min(Math.max(j, 0), line.n - 1) * 3; return [xyz[q] - ox, xyz[q + 1] - oy, xyz[q + 2] / 10]; };
+    v.set([...p(i), ...p(i - 1), ...p(i + 1), side], k); k += 10;
+  };
+  d.lines.forEach((line, li) => {
+    if (li && line.tunnel && !d.lines[li - 1].tunnel) h.nGround = k / 10;   // 터널 시작: 앞쪽과 잇지 않는다
+    else if (li) put(0, -1, line);   // 앞 줄 끝과 이 줄 처음을 퇴화 삼각형으로 잇는다(앞 줄 끝은 아래에서 한 번 더)
+    for (let i = 0; i < line.n; i++) { put(i, -1, line); put(i, 1, line); }
+    if (li < d.lines.length - 1 && !(d.lines[li + 1].tunnel && !line.tunnel)) put(line.n - 1, 1, line);
+  });
+  if (!h.nGround) h.nGround = k / 10;
+  gl.bindBuffer(gl.ARRAY_BUFFER, h.buf);
+  gl.bufferData(gl.ARRAY_BUFFER, v.subarray(0, k), gl.STATIC_DRAW);
+  h.n = k / 10;
+}
+function drawHighways() {
+  const {gl, g, cam} = S, h = g.hw, r = g.route, z = zoomNow();
+  if (!HW_ON || !h.n || z < HW_ZOOM - 0.5) return;
+  const dpr = window.devicePixelRatio || 1, w = Math.min(2 + (z - HW_ZOOM) * 0.6, 5) * dpr;   // 줌 10 2px → 15 5px
+  gl.useProgram(r.prog); gl.bindVertexArray(h.vao);
+  gl.uniformMatrix4fv(r.uMVP, false, S.mvp);
+  gl.uniform2f(r.uOff, HW_ORIGIN[0] - cam.x, HW_ORIGIN[1] - cam.y);
+  gl.uniform2f(r.uRes, S.canvas.width / 2, S.canvas.height / 2);
+  gl.uniform1f(r.uZ, S.zScale); gl.uniform1f(r.uLift, LIFT_M * S.zScale);
+  gl.uniform3f(r.uEye, ...S.basis.e); gl.uniform1f(r.uPull, HW_PULL);
+  gl.depthMask(false); gl.enable(gl.BLEND);
+  gl.depthFunc(gl.LEQUAL);   // 지상·다리: 테두리 → 속
+  gl.uniform1f(r.uHalf, (w / 2 + dpr)); gl.uniform4f(r.uColor, ...HW_CASE, 1);
+  gl.drawArrays(gl.TRIANGLE_STRIP, 0, h.nGround);
+  gl.uniform1f(r.uHalf, w / 2); gl.uniform4f(r.uColor, ...HW_FILL, 1);
+  gl.drawArrays(gl.TRIANGLE_STRIP, 0, h.nGround);
+  if (h.n > h.nGround) {   // 터널: 산 속으로, 흐리게
+    gl.depthFunc(gl.ALWAYS); gl.uniform1f(r.uHalf, w / 2); gl.uniform4f(r.uColor, ...HW_CASE, 0.35);
+    gl.drawArrays(gl.TRIANGLE_STRIP, h.nGround, h.n - h.nGround);
+  }
+  gl.depthFunc(gl.LESS); gl.depthMask(true); gl.disable(gl.BLEND);
+  gl.uniform1f(r.uPull, 0); gl.uniform3f(r.uEye, 0, 0, 0);   // 경로 띠는 당기지 않는다
+}
+
 function buildRoute(plan) {
   const {gl} = S, r = S.g.route;
   r.n = 0; S.routeOrigin = null;
@@ -299,6 +374,7 @@ function project(p) {   // 카메라 기준 좌표 → 캔버스 CSS 화소. 카
 
 function drawOverlays() {
   const {gl, g, cam} = S;
+  drawHighways();   // 경로가 고속도로 위에 오게 먼저
   if (g.route.n && S.routeOrigin) {
     const r = g.route, dpr = window.devicePixelRatio || 1;
     gl.useProgram(r.prog); gl.bindVertexArray(r.vao);
@@ -1079,6 +1155,7 @@ export async function enter({container, center, zoom, plan = null, markers = [],
   const [w, s, e, n] = BOUNDS, [x0, y0] = tileOf(...toMerc(n, w), ROOT_Z), [x1, y1] = tileOf(...toMerc(s, e), ROOT_Z);
   for (let y = y0; y <= y1; y++) for (let x = x0; x <= x1; x++) S.roots.push(tile(ROOT_Z, x, y, null));
   buildRoute(plan);
+  loadHighways().then(d => { if (S?.g === p.g) { buildHighways(d); render(); } });
   if (S.routeBox) {   // 경로가 있으면 경로 전체가 보이게 (map3d.js의 fitBounds와 같은 역할)
     const [x0, y0, x1, y1] = S.routeBox;
     Object.assign(S.cam, {x: (x0 + x1) / 2, y: (y0 + y1) / 2,
