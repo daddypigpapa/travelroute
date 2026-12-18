@@ -191,3 +191,19 @@ def test_basemap_draws_national_border_but_not_admin_boundaries():
         return Image.open(io.BytesIO(basemap.render(12, 0, 0, lambda z, x, y: tile(lv)))).convert("RGB").getpixel((128, 128))
     assert px(2) != (0xf2, 0xef, 0xe9)   # 국경: 선이 있다
     assert px(4) == (0xf2, 0xef, 0xe9)   # 시도 경계: 바탕색 그대로
+
+
+def test_road_levels_follow_national_network_steps():
+    # 국가도로망 단계(2D 줌): 6 핵심 고속국도, 8 고속국도(지선 제외·순환선 포함), 10 일반국도 1~7호선
+    from app import basemap
+    ex = lambda ref, **k: {"class": "motorway", "route_1_network": "KR:expressway", "route_1_ref": ref, **k}
+    assert basemap.road_level(ex("1")) == 6 and basemap.road_level(ex("55")) == 6
+    assert basemap.road_level(ex("45")) == 8 and basemap.road_level(ex("100")) == 8
+    assert basemap.road_level(ex("16")) is None and basemap.road_level(ex("151")) is None   # 울산선·서천공주선은 10부터 선 층에서
+    assert basemap.road_level({"class": "motorway", "ref": "25", "name": "호남고속도로"}) == 6   # 노선 관계 없는 고속도로
+    assert basemap.road_level({"class": "motorway", "ref": "25", "name": "서대전IC"}) is None     # 나들목 출구 번호
+    nat = lambda ref: {"class": "trunk", "route_1_network": "KR:national", "route_1_ref": ref}
+    assert basemap.road_level(nat("4")) == 10 and basemap.road_level(nat("31")) is None
+    assert basemap.road_level({"class": "trunk", "route_1_network": "KR:local", "route_1_ref": "7"}) is None   # 국지도 7
+    levels = {lv for lv, _, _ in basemap._national()}
+    assert levels == {6, 8, 10}

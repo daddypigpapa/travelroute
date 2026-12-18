@@ -7,10 +7,13 @@
 벡터 타일은 512px 기준이라 바탕 z는 벡터 z-1을 쓰고(지명과 같다), z15 이상은 z14 타일을 확대해 그린다.
 """
 import io
+import math
+import struct
 from collections import OrderedDict
+from pathlib import Path
 from threading import Lock
 
-from PIL import Image, ImageDraw
+from PIL import Image, ImageChops, ImageDraw
 
 from . import labels
 
@@ -28,14 +31,70 @@ PARK = "#d4ecc4"
 WATER = "#aad3df"
 BUILDING, BUILDING_LINE = "#d9d0c9", "#c6b8ad"
 
-# 도로: (채움, 테두리, 기준 너비 px@z12, 보이기 시작 z). 아래쪽부터 그린다
+# 도로: (채움, 테두리, 기준 너비 px@z12, 선 층에서 보이기 시작 z). 아래쪽부터 그린다.
+# 국가도로망 단계(2D 줌, 넓게 볼 때 과밀 방지):
+#   6~7   핵심 고속국도만(CORE)               ← 이름 층(노선 번호가 있는 층)에서 골라 그린다
+#   8~9   고속국도(지선 제외, 순환선 포함)        ← 이름 층
+#   10~11 모든 고속국도(지선 포함) + 일반국도 1~7호선(이름 층). 나들목 연결로(램프)는 아직
+#   12~   모든 도로(일반국도·국지도·지방도·시군도·램프). 동네 길(service·path)은 14부터
 ROADS = [
     ("path", "#f8f4ee", None, 0.5, 14), ("track", "#c9b18a", None, 0.6, 13), ("service", "#ffffff", "#c8c8c8", 0.7, 14),
-    ("minor", "#ffffff", "#bdbdbd", 1.0, 12), ("tertiary", "#ffffff", "#9f9f9f", 1.3, 11),
-    ("secondary", "#f7fabf", "#8a9530", 1.6, 9), ("primary", "#fcd6a4", "#b07a17", 1.9, 8),
-    ("trunk", "#f9b29c", "#c8573a", 2.1, 6), ("motorway", "#e892a2", "#d1385f", 2.3, 5),
+    ("minor", "#ffffff", "#bdbdbd", 1.0, 12), ("tertiary", "#ffffff", "#9f9f9f", 1.3, 12),
+    ("secondary", "#f7fabf", "#8a9530", 1.6, 12), ("primary", "#fcd6a4", "#b07a17", 1.9, 12),
+    ("trunk", "#f9b29c", "#c8573a", 2.1, 12), ("motorway", "#e892a2", "#d1385f", 2.3, 10),
 ]
 ROAD = {r[0]: r for r in ROADS}
+CORE = {"1", "10", "15", "25", "50", "55"}   # 경부·남해·서해안·호남·영동·중앙
+SHORT = {"16", "37"}                          # 두 자리지만 짧은 지선(울산선·제2중부선)
+
+
+def _refs(p, net):
+    """이름 층 도로의 노선 번호(net: KR:expressway 고속국도, KR:national 일반국도). 노선 관계가 없는 고속도로는 ref로"""
+    out = set()
+    for i in range(1, 6):
+        if p.get(f"route_{i}_network") == net and p.get(f"route_{i}_ref"):
+            out |= set(str(p[f"route_{i}_ref"]).split(";"))
+    if not out and net == "KR:expressway" and p.get("ref") and str(p.get("name:ko") or p.get("name") or "").endswith("고속도로"):
+        out = set(str(p["ref"]).split(";"))   # 나들목 연결로의 ref(출구 번호)는 이름이 '~IC'·'~분기점'이라 걸러진다
+    return out
+
+
+def road_level(p):
+    """이름 층 도로가 단계 규칙에서 보이기 시작하는 줌: 6 핵심 고속국도, 8 고속국도(지선 제외, 순환선 포함),
+    10 일반국도 1~7호선. 나머지 고속국도(지선)는 10부터 선 층에서 모두 그리므로 None"""
+    c = p.get("class")
+    if c == "motorway":
+        r = _refs(p, "KR:expressway")
+        if r & CORE:
+            return 6
+        if any((len(s) <= 2 and s not in SHORT) or (len(s) == 3 and s.endswith("00")) for s in r):   # x00 = 순환선
+            return 8
+    elif c in ("trunk", "primary"):
+        if any(s.isdigit() and 1 <= int(s) <= 7 for s in _refs(p, "KR:national")):
+            return 10
+    return None
+
+
+_nat = None
+
+
+def _national():
+    """national_roads.bin(scripts/build_national.py) → [(level, bbox, xy 배열)]. 그리기 프로세스마다 한 번 읽는다"""
+    global _nat
+    if _nat is None:
+        import numpy as np
+        b = (Path(__file__).parent / "national_roads.bin").read_bytes()
+        L, P = struct.unpack_from("<II", b)
+        o = 8 + L + (-L % 4)
+        lv = b[8:8 + L]
+        cnt = np.frombuffer(b, "<u4", L, o)
+        xy = np.frombuffer(b, "<i4", 2 * P, o + 4 * L).reshape(-1, 2).astype(float)
+        out, k = [], 0
+        for i in range(L):
+            q = xy[k:k + cnt[i]]; k += cnt[i]
+            out.append((lv[i], (*q.min(0), *q.max(0)), q))
+        _nat = out
+    return _nat
 RAIL = ("#8f8f8f", 0.8, 9)
 
 
@@ -116,6 +175,48 @@ def _w(base, z):
     return base * min(8.0, max(0.35, 2 ** ((z - 12) * 0.6)))
 
 
+def _national_roads(z, x, y, img, lines, pts):
+    """줌 6~11 국가도로망 단계: 선 층(빠짐없는 모양)의 고속도로(6~9)·국도(10~11) 가운데 단계에 든 노선 근처만 칠한다.
+    노선 번호는 national_roads.bin에 있고, 그 선을 굵게 그린 가면으로 고른다(번호 자료의 작은 끊김은 가면 폭이 메운다)"""
+    cand = ("motorway",) if z <= 9 else ("trunk", "primary")
+    sel = [(ROAD[p["class"]], p, r) for p, r in lines if p.get("class") in cand and not p.get("ramp")]
+    if not sel:
+        return
+    n = 1 << z
+    W = 2 * math.pi * 6378137.0
+    x0, y1 = x * W / n - W / 2, W / 2 - y * W / n            # 타일 왼쪽, 위(메르카토르 m)
+    k = SIZE * n / W
+    pad = 8 / k * SS
+    mask = Image.new("L", (SIZE, SIZE), 0)
+    md = ImageDraw.Draw(mask)
+    mw = (3 if z <= 9 else 6) * SS   # 넓게 볼 때 가면이 굵으면 곁의 다른 고속도로까지 칠해진다
+    hit = False
+    for lv, (ax, ay, bx, by), q in _national():
+        if (lv <= z if z <= 9 else lv == 10) and ax < x0 + W / n + pad and bx > x0 - pad and ay < y1 + pad and by > y1 - W / n - pad:
+            p = [((u - x0) * k, (y1 - v) * k) for u, v in q]
+            md.line(p, fill=255, width=mw, joint="curve")
+            for e in (p[0], p[-1]):
+                md.ellipse((e[0] - mw / 2, e[1] - mw / 2, e[0] + mw / 2, e[1] + mw / 2), fill=255)
+            hit = True
+    if not hit:
+        return
+    layer = Image.new("RGBA", (SIZE, SIZE), (0, 0, 0, 0))
+    ld = ImageDraw.Draw(layer)
+    for pas in (0, 1):   # 테두리 먼저, 그 위에 채움
+        for (name, col, case, base, _), p, rings in sel:
+            if pas == 0 and not (case and z >= 10):
+                continue
+            c, w = (case, _w(base, z) + 1.0) if pas == 0 else ("#d8d2c8" if p.get("brunnel") == "tunnel" else col, _w(base, z))
+            if z <= 9:   # 넓게 볼 때 고속도로만 남으니 테두리 색으로 조금 굵게(옅은 분홍은 숲 위에서 안 보인다)
+                c, w = case, max(w, 1.1)
+            wpx = max(1, round(w * SS))
+            for r in rings:
+                if len(r) >= 2:
+                    ld.line(pts(r), fill=c, width=wpx, joint="curve" if wpx > 2 else None)
+    a = layer.getchannel("A")
+    img.paste(layer, (0, 0), ImageChops.multiply(a, mask))
+
+
 def render_tile(z, x, y):
     """그리기 프로세스(main._render_pool)에서 부른다: 벡터 타일은 그 프로세스에서 main.ofm_pbf로(내장 원자료 또는 OpenFreeMap)."""
     from . import main
@@ -163,11 +264,11 @@ def render(z, x, y, get_pbf):
             md.polygon([(px - x0, py - y0) for px, py in r], fill=1 if v >= 0 else 0)
         img.paste(color, (x0, y0, x1, y1), mask=mask)
 
-    def line(rings, color, width):
+    def line(rings, color, width, tf=None):
         wpx = max(1, round(width * SS))
         for r in rings:
             if len(r) >= 2:
-                d.line(pts(r), fill=color, width=wpx, joint="curve" if wpx > 2 else None)
+                d.line((tf or pts)(r), fill=color, width=wpx, joint="curve" if wpx > 2 else None)
 
     for p, t, rings in layers.get("landcover", []):
         c = LANDCOVER.get(p.get("class")) or LANDCOVER.get(p.get("subclass"))
@@ -202,16 +303,19 @@ def render(z, x, y, get_pbf):
         if t == 2 and p.get("admin_level") == 2 and not p.get("maritime"):
             line(rings, "#a8a0b8", 1.0)
 
-    roads = [(p, rings) for p, t, rings in layers.get("transportation", []) if t == 2]
-    rail = [r for p, r in roads if p.get("class") in ("rail", "transit") and z >= RAIL[2]]
-    roads = [(ROAD[p["class"]], p, r) for p, r in roads if p.get("class") in ROAD and z >= ROAD[p["class"]][4]]
+    lines = [(p, rings) for p, t, rings in layers.get("transportation", []) if t == 2]
+    rail = [r for p, r in lines if p.get("class") in ("rail", "transit") and z >= RAIL[2]]
+    shown = lambda p: z >= (12 if p.get("ramp") else ROAD[p["class"]][4])
+    roads = [(ROAD[p["class"]], p, r, pts) for p, r in lines if p.get("class") in ROAD and shown(p)]
+    if 6 <= z <= 11:
+        _national_roads(z, x, y, img, lines, pts)
     order = {name: i for i, (name, *_) in enumerate(ROADS)}
     roads.sort(key=lambda a: (a[1].get("brunnel") == "bridge", order[a[0][0]]))
-    for (name, col, case, base, _), p, rings in roads:   # 테두리 먼저, 그 위에 채움
+    for (name, col, case, base, _), p, rings, tf in roads:   # 테두리 먼저, 그 위에 채움
         if case and z >= 10:
-            line(rings, case, _w(base, z) + 1.0)
-    for (name, col, case, base, _), p, rings in roads:
-        line(rings, "#d8d2c8" if p.get("brunnel") == "tunnel" else col, _w(base, z))
+            line(rings, case, _w(base, z) + 1.0, tf)
+    for (name, col, case, base, _), p, rings, tf in roads:
+        line(rings, "#d8d2c8" if p.get("brunnel") == "tunnel" else col, _w(base, z), tf)
     for rings in rail:
         line(rings, RAIL[0], _w(RAIL[1], z))
 
