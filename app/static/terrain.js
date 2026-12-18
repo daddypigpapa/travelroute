@@ -7,7 +7,9 @@
 // getMap()은 측정 도구(debug.js)가 MapLibre와 같은 방식으로 잴 수 있게 render·idle·moveend 이벤트와 easeTo를 흉내 낸다.
 // 움직이거나 타일이 도착할 때만 그린다. 멈춰 있으면 프레임을 만들지 않는다.
 const R = 6378137, HALF = Math.PI * R;            // 웹 메르카토르 반지름, 세계 절반 폭(m)
-const N = 257, GRID = 65, LAYERS = 256, MIPS = 9; // 바탕 256→1 밉맵 9단계
+const N = 257, GRID = 65, LAYERS = 256, MIPS = 9; // 바탕 256→1 밉맵 9단계. LAYERS: 고도 층 수
+// 바탕 층 수. 기울기 75°로 한 바퀴 돌면 수백 장이 필요해 256층이면 지나온 쪽을 비웠다 다시 받았다(돌 때마다 받기·대신 그리기)
+let BASE_LAYERS = 512;
 const ROOT_Z = 6, MAX_Z = 11, MAX_DRAW = 96, MAX_INFLIGHT = 8;   // MAX_Z: 고도 자료의 가장 세밀한 단계
 const BASE_MAX_Z = 18;   // 바탕 지도는 더 세밀하게(가까이 확대해도 뭉개지지 않게). MapLibre 바탕은 z19까지
 const MIN_DIST = 150;    // 카메라가 다가갈 수 있는 가장 가까운 거리(m)
@@ -35,8 +37,9 @@ precision highp float; precision highp int; precision highp sampler2DArray;
 layout(location=0) in vec2 aGrid;   // -1..칸수+1. 가장자리 바깥 한 줄은 치마
 layout(location=1) in vec4 aTile;   // 서쪽 x, 북쪽 y (카메라 중심 기준 m), 한 변(m), 바탕 층
 layout(location=2) in vec4 aElev;   // 고도 층, 고도 타일 안에서 이 타일의 시작 u·v, 비율(1, 1/2, 1/4)
+layout(location=3) in vec3 aBase;   // 바탕 층 안에서 쓸 부분: 시작 u·v, 비율. 제 타일은 (0,0,1), 조상으로 대신 그리는 조각은 그 일부
 uniform mat4 uMVP; uniform float uZ, uCells; uniform sampler2DArray uElev;
-out vec3 vUV; out float vSize; flat out vec4 vElev;
+out vec3 vUV; out vec2 vT; out float vSize; flat out vec4 vElev;
 void main() {
   vec2 g = clamp(aGrid, 0.0, uCells);
   vec2 ue = aElev.yz + g / uCells * aElev.w;   // 고도 타일 안 위치(0~1)
@@ -45,20 +48,20 @@ void main() {
   float h = (e.r * 255.0 + e.g * 65280.0) * 0.1 * uZ;
   if (g != aGrid) h -= aTile.z * 0.03;   // 치마: 세밀도가 다른 이웃과의 틈을 아래로 늘린 벽으로 가린다
   vec2 uv = g / uCells;
-  vUV = vec3(uv, aTile.w); vSize = aTile.z; vElev = aElev;
+  vUV = vec3(aBase.xy + uv * aBase.z, aTile.w); vT = uv; vSize = aTile.z; vElev = aElev;
   gl_Position = uMVP * vec4(aTile.x + uv.x * aTile.z, aTile.y - uv.y * aTile.z, h, 1.0);
 }`;
 
 const FS = `#version 300 es
 precision highp float; precision highp sampler2DArray;
 uniform sampler2DArray uElev, uBase; uniform float uZ;
-in vec3 vUV; in float vSize; flat in vec4 vElev; out vec4 o;
+in vec3 vUV; in vec2 vT; in float vSize; flat in vec4 vElev; out vec4 o;
 float H(vec2 ue) {   // 고도 타일 안 위치. RG8 두 바이트를 따로 선형 보간해도 합친 값의 보간과 같다
   vec4 e = texture(uElev, vec3((ue * 256.0 + 0.5) / 257.0, vElev.x));
   return (e.r * 255.0 + e.g * 65280.0) * 0.1;
 }
 void main() {
-  vec2 ue = vElev.yz + vUV.xy * vElev.w;
+  vec2 ue = vElev.yz + vT * vElev.w;
   float d = 1.0 / 256.0, s = uZ * vElev.w / (2.0 * vSize * d);   // 고도 화소 한 칸 = 고도 타일 한 변 / 256
   float hx = H(ue + vec2(d, 0.0)) - H(ue - vec2(d, 0.0));
   float hy = H(ue + vec2(0.0, d)) - H(ue - vec2(0.0, d));
@@ -187,20 +190,23 @@ function setup(gl) {
     gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, gl.createBuffer());
     gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, idx, gl.STATIC_DRAW);
     gl.bindBuffer(gl.ARRAY_BUFFER, inst);
-    gl.enableVertexAttribArray(1); gl.vertexAttribPointer(1, 4, gl.FLOAT, false, 32, 0);
+    gl.enableVertexAttribArray(1); gl.vertexAttribPointer(1, 4, gl.FLOAT, false, 44, 0);
     gl.vertexAttribDivisor(1, 1);
-    gl.enableVertexAttribArray(2); gl.vertexAttribPointer(2, 4, gl.FLOAT, false, 32, 16);
+    gl.enableVertexAttribArray(2); gl.vertexAttribPointer(2, 4, gl.FLOAT, false, 44, 16);
     gl.vertexAttribDivisor(2, 1);
+    gl.enableVertexAttribArray(3); gl.vertexAttribPointer(3, 3, gl.FLOAT, false, 44, 32);
+    gl.vertexAttribDivisor(3, 1);
     return {vao, cells, count: idx.length};
   };
   const meshes = [mesh(GRID - 1), mesh((GRID - 1) / 2)];
   const vao = meshes[0].vao;
 
   const aniso = gl.getExtension('EXT_texture_filter_anisotropic');
-  const tex = (unit, w, ifmt, levels) => {
+  BASE_LAYERS = Math.min(512, gl.getParameter(gl.MAX_ARRAY_TEXTURE_LAYERS));
+  const tex = (unit, w, ifmt, levels, layers = LAYERS) => {
     const t = gl.createTexture();
     gl.activeTexture(gl.TEXTURE0 + unit); gl.bindTexture(gl.TEXTURE_2D_ARRAY, t);
-    gl.texStorage3D(gl.TEXTURE_2D_ARRAY, levels, ifmt, w, w, LAYERS);
+    gl.texStorage3D(gl.TEXTURE_2D_ARRAY, levels, ifmt, w, w, layers);
     gl.texParameteri(gl.TEXTURE_2D_ARRAY, gl.TEXTURE_MIN_FILTER, levels > 1 ? gl.LINEAR_MIPMAP_LINEAR : gl.LINEAR);
     gl.texParameteri(gl.TEXTURE_2D_ARRAY, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
     gl.texParameteri(gl.TEXTURE_2D_ARRAY, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
@@ -211,7 +217,7 @@ function setup(gl) {
     }
   };
   tex(0, N, gl.RG8, 1);         // 고도 257×257, R=하위 G=상위 바이트. 약 34MB
-  tex(1, 256, gl.RGBA8, MIPS);  // 바탕 지도, 층별 밉맵. 약 90MB
+  tex(1, 256, gl.RGBA8, MIPS, BASE_LAYERS);  // 바탕 지도, 층별 밉맵. 512층 약 180MB
   // WebGL은 새 텍스처를 처음 쓸 때 통째로 0으로 지운다(256층이면 약 180ms). 타일을 받는 동안 GPU가 미리 지우게
   // 지금 한 화소씩 건드려 둔다. 그러지 않으면 첫 타일을 올리는 프레임이 그만큼 늦는다
   gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1);
@@ -396,29 +402,37 @@ function screenErr(t, b, eye) {   // 지상 오차(화소 크기) → 화면 화
 // 그릴 타일 고르기. 받기와 그리기를 나눈다:
 // - 받기: 아직 없는 타일이라도 (부모 고도 범위로 어림한 상자로) 끝까지 내려가, 필요한 세밀도의 타일(잎)을 한꺼번에 요청한다.
 //   부모가 와야 자식을 요청하던 방식은 z6→z11 다섯 번 왕복이라 첫 장면이 늦었다.
-// - 그리기: 한 영역의 잎이 모두 GPU에 있으면 잎을, 아니면 가장 가까운 GPU에 있는 조상을 그린다. 구멍이 없다.
+// - 그리기: GPU에 있는 잎은 그대로, 아직 없는 잎은 그 자리만 GPU에 있는 가장 가까운 조상 타일의 해당 부분(조각)으로 그린다.
+//   전에는 잎 하나만 비어도 그 영역 전체를 조상으로 그려, 중간 단계가 GPU에 없으면 화면 전체가 뿌리(z6) 한 장으로
+//   바뀌었다(낮게 기울여 돌릴 때 화면이 번쩍임). 그리는 것은 늘 [잎, 바탕을 가져올 타일] 쌍이다. 구멍이 없다.
 // 뿌리(z6)는 대신 그릴 바탕으로 늘 받아 두되, 잎보다 뒤에 받는다.
 function select(planes, eye) {
-  let thr = ERR_CSS * S.canvas.height / (S.canvas.clientHeight || 1), out, want, culled, leaves, need;   // 기기 화소로
+  // 허용 오차 배율(thrMul): 그릴 잎이 MAX_DRAW를 넘으면 1.5배씩 올리고, 내리는 것은 한 단계 내려도 넉넉할 때만
+  // (잎 수는 배율 1.5배에 약 1/2.25). 경계에서 매 프레임 올렸다 내렸다 하며 화면 절반이 한 단계씩 출렁이던 것을 막는다
+  let mul = S.thrMul ?? 1, out, want, culled, leaves, need, patches;
+  const base = ERR_CSS * S.canvas.height / (S.canvas.clientHeight || 1);   // 기기 화소로
   for (;;) {
-    out = []; want = new Map(); culled = 0; leaves = 0; need = 0;
-    // 돌려주는 값: 이 영역을 덮는 GPU 타일 목록, 덮을 수 없으면 null
-    const visit = (t, mask) => {
+    const thr = base * mul;
+    out = []; want = new Map(); culled = 0; leaves = 0; need = 0; patches = 0;
+    // 돌려주는 값: 이 영역을 덮는 [잎, 바탕 타일] 목록, 덮을 수 없으면(GPU에 있는 조상도 없으면) null
+    const visit = (t, mask, anc) => {
       const b = box(t), m = cull(planes, b, mask);
       if (m < 0) { culled++; return []; }
-      t.used = S.frame; elevOf(t).used = S.frame;
+      t.used = S.frame; elevOf(t).used = S.frame;   // 그린 잎의 조상도 이번 프레임에 쓴 것으로: GPU에서 비우지 않는다
+      if (ready(t)) anc = t;
       if (t.z >= BASE_MAX_Z || screenErr(t, b, eye) <= thr) {   // 잎
         leaves++;
-        if (ready(t)) return [t];
+        if (ready(t)) return [[t, t]];
         need++; ask(t, 100 - t.z);
         // 바로 위 단계를 먼저: 개수가 1/4이라 금방 오고, 잎이 올 때까지 2배만 늘려 대신 그린다(뿌리 z6를 수십 배 늘리지 않게)
         const up = t.z > ROOT_Z + 1 && S.cache.get(`${t.z - 1}/${t.x >> 1}/${t.y >> 1}`);
         if (up && !ready(up)) ask(up, 200 - up.z);
-        return null;
+        if (!anc) return null;
+        patches++;
+        return [[t, anc]];
       }
-      const parts = kids(t).map(k => visit(k, m));
-      if (parts.every(p => p)) return parts.flat();
-      return ready(t) ? [t] : null;   // 자식 영역 중 하나라도 비면 이 타일로 대신
+      const parts = kids(t).map(k => visit(k, m, anc));
+      return parts.every(p => p) ? parts.flat() : null;   // 조상이 하나도 GPU에 없을 때만 null
     };
     const ask = (t, pri) => {   // 바탕과 그 고도 타일을 함께 요청. 같은 고도 타일은 가장 높은 우선순위로
       if (t.state !== 2) want.set(t, pri);
@@ -426,14 +440,15 @@ function select(planes, eye) {
       if (e.state !== 2 && !(want.get(e) >= pri)) want.set(e, pri);
     };
     for (const r of S.roots) {
-      const p = visit(r, 63);
+      const p = visit(r, 63, null);
       if (r.used === S.frame && !ready(r)) ask(r, 0);
       if (p) out.push(...p);
     }
     if (leaves <= MAX_DRAW) break;
-    thr *= 1.5;   // 상한을 넘으면 허용 오차를 올려 다시 고른다
+    mul *= 1.5;   // 상한을 넘으면 허용 오차를 올려 다시 고른다
   }
-  S.last = {drawn: out.length, culled, thr, want: want.size, need};
+  S.thrMul = mul > 1 && leaves * 2.25 < MAX_DRAW * 0.8 ? mul / 1.5 : mul;
+  S.last = {drawn: out.length, culled, thr: base * mul, want: want.size, need, patches};
   return {out, want, need};
 }
 
@@ -628,10 +643,12 @@ function draw(now) {
   const {out, want, need} = select(frustum(mvp), eye);
   schedule(want);
   const t3 = performance.now();
-  const inst = new Float32Array(out.length * 8);
-  out.forEach((t, i) => {   // 상대 좌표: f32 떨림 방지
-    const e = t.e, dz = t.z - e.z, k = 1 / (1 << dz), m = (1 << dz) - 1;
-    inst.set([t.west - cam.x, t.north - cam.y, t.size, t.layer, e.layer, (t.x & m) * k, (t.y & m) * k, k], i * 8);
+  const inst = new Float32Array(out.length * 11);
+  out.forEach(([t, a], i) => {   // 상대 좌표: f32 떨림 방지. a: 바탕을 가져올 타일(제 타일 또는 GPU에 있는 조상)
+    const e = elevOf(t).state === 2 ? t.e : a.e, dz = t.z - e.z, k = 1 / (1 << dz), m = (1 << dz) - 1;
+    const db = t.z - a.z, kb = 1 / (1 << db), mb = (1 << db) - 1;
+    inst.set([t.west - cam.x, t.north - cam.y, t.size, a.layer, e.layer, (t.x & m) * k, (t.y & m) * k, k,
+      (t.x & mb) * kb, (t.y & mb) * kb, kb], i * 11);
   });
   gpuBegin();
   gl.viewport(0, 0, S.canvas.width, S.canvas.height);
@@ -650,14 +667,14 @@ function draw(now) {
   drawOverlays();
   gpuEnd();
   const t5 = performance.now();
-  drawLabels(out, eye);
+  drawLabels(out.map(p => p[0]), eye);
   const t6 = performance.now();
   S.prof = {upload: t1 - t0, camera: t2 - t1, select: t3 - t2, terrain: t4 - t3, overlays: t5 - t4, labels: t6 - t5, cpu: t6 - t0, gpu: S.gpuMs};
   S.frames++;
   pace(now, t6 - t0 + (S.gpuMs ?? 0));
   if (S.uploads.length || S.anim || S.inertia || S.zoom || S.view.busy) render();   // 남은 올리기·움직임은 다음 프레임에
   emit('render');
-  S.zs = out.reduce((a, t) => (a[t.z] = (a[t.z] || 0) + 1, a), {});
+  S.zs = out.reduce((a, [, t]) => (a[t.z] = (a[t.z] || 0) + 1, a), {});   // 바탕을 실제로 가져온 단계별 개수
   if (!S.firstDone && out.length && !need) {   // 필요한 세밀도의 타일(잎)이 모두 GPU에 올라간 첫 장면
     S.firstDone = true; S.tl.first = performance.now() - S.tl.t0; performance.mark('m3d:first-frame'); S.resolveFirst?.();
     render();   // 지명은 다음 프레임부터 받고 그린다
@@ -1032,7 +1049,7 @@ export async function enter({container, center, zoom, plan = null, markers = [],
   container.appendChild(p.lab); container.appendChild(p.attr);
   const [cx, cy] = toMerc(center[0], center[1]);
   const dist = canvas.clientHeight * mpp(zoom) / 2 / Math.tan(FOV / 2) * 1.2;
-  S = {canvas, gl, g: p.g, cache: new Map(), roots: [], free: Array.from({length: LAYERS}, (_, i) => LAYERS - 1 - i),
+  S = {canvas, gl, g: p.g, cache: new Map(), roots: [], free: Array.from({length: BASE_LAYERS}, (_, i) => BASE_LAYERS - 1 - i),
     elev: new Map(), efree: Array.from({length: LAYERS - 1}, (_, i) => LAYERS - 1 - i),   // 고도 층 0은 늘 0(ZERO_LAYER)
     markers, cursor: null, popup: null, pts: null, mvp: null, routeOrigin: null, routeBox: null,
     tl: {t0: performance.now(), req: 0, got: 0, frames: 0, upMs: 0, netMs: 0, decodeMs: 0},   // 첫 장면 시간 구성(stats().tl)
