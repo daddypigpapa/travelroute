@@ -1,8 +1,10 @@
 """실행: uvicorn app.main:app --host 127.0.0.1 --port 8000"""
 import json
+import math
 import os
 import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import asynccontextmanager
 from datetime import datetime
 from functools import lru_cache
@@ -145,6 +147,72 @@ def label_tile(z: int, x: int, y: int):
         raise HTTPException(404, "타일 범위 밖")
     p = _disk_cached(TILE_DIR / "labels" / str(z) / str(x) / f"{y}.json", lambda: fetch_labels(z, x, y))
     return FileResponse(p, media_type="application/json", headers={"Cache-Control": "public, max-age=86400"})
+
+
+# --- 미리 받기 ---
+# 처음 가는 곳에서 확대하면 바탕 타일마다 OpenFreeMap 벡터 타일을 받느라 0.4~0.5초씩 걸린다(그리기는 0.03초).
+# 3D 화면이 멈추면 브라우저가 화면 중심·반경·줌을 알려 주고, 서버가 그 둘레의 벡터 타일을 뒤에서 받아 둔다.
+# 확대할수록 볼 곳이 좁아지므로 단계가 하나 깊어질 때마다 반경을 반으로 줄인다(단계마다 타일 수가 비슷하다).
+PREFETCH_MAX = 120           # 한 번에 받을 벡터 타일 상한
+_prefetch_pool = ThreadPoolExecutor(3, thread_name_prefix="prefetch")   # net의 동시 요청 6개 중 3개까지만
+_prefetch_lock = threading.Lock()
+_prefetch_busy = set()
+_prefetch_gen = [0]
+
+
+def _tile_xy(lat, lng, z):
+    n = 2 ** z
+    return (lng + 180) / 360 * n, (1 - math.asinh(math.tan(math.radians(lat))) / math.pi) / 2 * n
+
+
+def prefetch_tiles(lat, lng, r_km, zoom, focus=None):
+    """미리 받을 벡터 타일 (z, x, y): 지금 바탕이 쓰는 단계(넓게, 화면 중심 둘레)부터 네 단계 깊이까지.
+    지금보다 깊은 단계는 focus(커서 아래 땅) 둘레로: 휠 확대는 커서 쪽으로 다가간다.
+    순서는 단계를 섞어 가까운 순(그 단계 반경에 대한 비율): 어느 단계로 확대해도 가운데부터 준비된다."""
+    z0, out = math.floor(zoom), []
+    for vz in range(max(5, z0 - 1), min(labels.LABEL_MAX_Z, z0 + 4) + 1):
+        r = r_km * (1.5 if vz < z0 else 0.5 ** (vz - z0))
+        if vz > z0 and focus:
+            lat, lng = focus
+        km = 40075 * math.cos(math.radians(lat)) / 2 ** vz       # 타일 한 변(km)
+        fx, fy = _tile_xy(lat, lng, vz)
+        k = math.ceil(r / km) + 1
+        for x in range(int(fx) - k, int(fx) + k + 1):
+            for y in range(int(fy) - k, int(fy) + k + 1):
+                d = math.hypot(x + 0.5 - fx, y + 0.5 - fy) * km
+                if 0 <= x < 2 ** vz and 0 <= y < 2 ** vz and d <= r + km * 0.71:
+                    out.append((d / r, vz, (vz, x, y)))
+    return list(dict.fromkeys(t for *_, t in sorted(out)))[:PREFETCH_MAX]
+
+
+def _prefetch_one(t, gen):
+    try:
+        if gen == _prefetch_gen[0]:   # 그 사이 화면이 옮겨 갔으면 버린다
+            ofm_pbf(*t)
+    except Exception:
+        pass
+    finally:
+        with _prefetch_lock:
+            _prefetch_busy.discard(t)
+
+
+@app.get("/prefetch")
+def prefetch(lat: float, lng: float, r: float, zoom: float, flat: float | None = None, flng: float | None = None):
+    """3D 화면 중심(과 커서 아래 땅 flat·flng) 둘레의 벡터 타일을 뒤에서 받아 둔다. 바로 돌아오고, 이미 있는 타일은 건너뛴다."""
+    focus = (flat, flng) if flat is not None and flng is not None else None
+    if not (30 <= lat <= 45 and 120 <= lng <= 135 and 0 < r <= 200 and 5 <= zoom <= 20) or \
+            (focus and not (30 <= flat <= 45 and 120 <= flng <= 135)):
+        raise HTTPException(400, "범위 밖")
+    tiles = prefetch_tiles(lat, lng, r, zoom, focus)
+    with _prefetch_lock:
+        _prefetch_gen[0] += 1
+        gen = _prefetch_gen[0]
+        todo = [t for t in tiles if t not in _prefetch_busy
+                and not (TILE_DIR / "ofm" / str(t[0]) / str(t[1]) / f"{t[2]}.pbf").exists()]
+        _prefetch_busy.update(todo)
+    for t in todo:
+        _prefetch_pool.submit(_prefetch_one, t, gen)
+    return {"tiles": len(tiles), "queued": len(todo)}
 
 
 @app.get("/peaks/near")

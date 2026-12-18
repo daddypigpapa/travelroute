@@ -411,6 +411,9 @@ function select(planes, eye) {
         leaves++;
         if (ready(t)) return [t];
         need++; ask(t, 100 - t.z);
+        // 바로 위 단계를 먼저: 개수가 1/4이라 금방 오고, 잎이 올 때까지 2배만 늘려 대신 그린다(뿌리 z6를 수십 배 늘리지 않게)
+        const up = t.z > ROOT_Z + 1 && S.cache.get(`${t.z - 1}/${t.x >> 1}/${t.y >> 1}`);
+        if (up && !ready(up)) ask(up, 200 - up.z);
         return null;
       }
       const parts = kids(t).map(k => visit(k, m));
@@ -659,7 +662,26 @@ function draw(now) {
     S.firstDone = true; S.tl.first = performance.now() - S.tl.t0; performance.mark('m3d:first-frame'); S.resolveFirst?.();
     render();   // 지명은 다음 프레임부터 받고 그린다
   }
-  if (!S.raf && !want.size && !S.inflight && !S.uploads.length) emit('idle');
+  if (!S.raf && !want.size && !S.inflight && !S.uploads.length) { emit('idle'); prefetchSoon(); }
+}
+
+// 미리 받기(서버): 화면이 멈추면 중심·반경·줌을 서버에 알려, 확대·이동할 둘레의 벡터 타일을 서버가 뒤에서 받아 두게 한다.
+// 처음 가는 곳의 바탕 타일은 그 벡터 타일 받기(0.4~0.5초)가 대부분이라, 받아 두면 0.03초 안에 그려진다
+function prefetchSoon() {
+  clearTimeout(S.preT);
+  const me = S;
+  S.preT = setTimeout(() => {
+    if (S !== me) return;
+    const v = view(), r = Math.min(200, v.mpp * S.canvas.clientWidth / 2 / 1000);
+    if (!(v.lat > 30 && v.lat < 45 && S.view && v.lng > 120 && v.lng < 135 && v.zoom >= 5 && r > 0)) return;
+    // 깊은 단계는 커서 아래 땅 둘레로: 휠 확대는 커서 쪽으로 다가가고, 기울인 화면에서는 화면 가운데와 수 km 떨어진다
+    const f = (S.mouse && groundAt(...S.mouse)) || [v.lat, v.lng];
+    const key = `${v.lat.toFixed(3)},${v.lng.toFixed(3)},${v.zoom.toFixed(1)},${f[0].toFixed(2)},${f[1].toFixed(2)}`;   // 커서는 1km쯤 움직여야 새로
+    if (key === S.preKey) return;
+    S.preKey = key; S.prefetches = (S.prefetches || 0) + 1;
+    fetch(`/prefetch?lat=${v.lat.toFixed(5)}&lng=${v.lng.toFixed(5)}&flat=${f[0].toFixed(5)}&flng=${f[1].toFixed(5)}` +
+      `&r=${r.toFixed(2)}&zoom=${Math.min(20, v.zoom).toFixed(2)}`).catch(() => {});
+  }, 250);
 }
 
 // --- 지명 ---
@@ -944,6 +966,7 @@ function bindInput(canvas) {
     canvas.setPointerCapture?.(e.pointerId);
   });
   canvas.addEventListener('pointermove', e => {
+    if (S) { const r = canvas.getBoundingClientRect(); S.mouse = [e.clientX - r.left, e.clientY - r.top]; if (!drag) prefetchSoon(); }   // 미리 받기: 휠 확대는 커서 쪽으로
     if (!drag || !S) return;
     const dx = e.clientX - drag.x, dy = e.clientY - drag.y, cam = S.cam;
     drag.x = e.clientX; drag.y = e.clientY;
@@ -1102,7 +1125,7 @@ export function view() {
 export const stats = () => S && {frames: S.frames, routeVerts: S.g.route.n, points: S.pts?.length ?? 0, popup: !!S.popup, level: S.level, prof: S.prof, tl: S.tl, uploads: S.uploads.length, ...S.last, zs: S.zs, inflight: S.inflight, loaded: S.loaded,
   gpuTiles: [...S.cache.values()].filter(t => t.state === 2).length, freeLayers: S.free.length,
   elevTiles: [...S.elev.values()].filter(e => e.state === 2 && e.layer !== ZERO_LAYER).length, cam: {...S.cam},
-  gz: S.view?.gz, pitchLim: S.view?.lim, labels: S.lab.shown, labTiles: S.lab.size, nearShown: S.lab.near, nearR: S.near?.R, nearAll: S.near?.items.length};
+  gz: S.view?.gz, pitchLim: S.view?.lim, labels: S.lab.shown, labTiles: S.lab.size, prefetches: S.prefetches || 0, nearShown: S.lab.near, nearR: S.near?.R, nearAll: S.near?.items.length};
 // 디버그: 명산이 왜 안 보이는지(far 너무 멂, off 화면 밖, edge 가장자리, overlap 겹침, hidden 산에 가림)
 export const famousWhy = () => (S?.famous ?? []).filter(p => p.why).map(p => `${p.n}${p.top10 ? '*' : ''}:${p.why}`);
 // 디버그: 후보의 화면 좌표 (점검 스크립트가 클릭 위치로 쓴다)
