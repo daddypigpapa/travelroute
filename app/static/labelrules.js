@@ -4,8 +4,7 @@
 //   7  광역단체 16곳 줄임 이름(서울·경기·전남광주…), 해주시, 대마도·후쿠오카
 //   8  광역단체 정식 이름, 도에 속한 시의 줄임 이름(강릉·포항…). 경기도는 성남·수원·파주·안산·화성·이천·의정부만
 //   9  도에 속한 시·군 정식 이름(강릉시·양양군)
-//   10 읍·면, 광역시의 군(기장군·달성군…), 섬 이름
-//   11 광역시의 구(해운대구)
+//   11 읍·면, 광역시의 군(기장군·달성군…)과 구(해운대구), 섬 이름(10에는 새로 나오는 것이 없다)
 //   12 시의 행정구(장안구, 특례시 포함)
 //   13 리
 //   14 동(광역시·시 모두)
@@ -27,7 +26,7 @@ const PRI = {nk: 500, sido: 1000, sea: 1050, dokdo: 1100, nkc: 1500, jp: 1500, s
 // admin.json 한 줄 → 지명. textAt(z): 그 줌에서 쓸 글자(줌에 따라 줄임 ↔ 정식)
 export function adminItem(d) {
   const t = d.t;
-  const zmin = t === 'sido' ? (d.z6 ? 6 : 7) : t === 'si' ? (d.z8 ? 8 : 9) : t === 'gun' ? (d.m ? 10 : 9)
+  const zmin = t === 'sido' ? (d.z6 ? 6 : 7) : t === 'si' ? (d.z8 ? 8 : 9) : t === 'gun' ? (d.m ? 11 : 9)
     : t === 'gu' ? 11 : t === 'hgu' ? 12 : d.z;
   const textAt = t === 'sido' ? z => z < 8 ? d.s : d.n : t === 'si' ? z => z < 9 ? d.s : d.n : () => d.n;
   return {n: d.n, k: t, lat: d.lat, lng: d.lng, zmin, textAt, text: textAt(zmin), st: ST[t], pri: PRI[t],
@@ -38,13 +37,13 @@ export function adminItem(d) {
 export function tileItem(d) {
   let kind, zmin;
   if (d.w) { kind = 'road'; zmin = {daero: 12, ro: 13, gil: 16}[d.w]; }
-  else if (d.a === 'em') { kind = 'em'; zmin = 10; }
+  else if (d.a === 'em') { kind = 'em'; zmin = 11; }
   else if (d.a === 'ri') { kind = 'ri'; zmin = 13; }
   else if (d.a === 'dong') { kind = 'dong'; zmin = 14; }
   else if (d.a === 'hamlet') { kind = 'hamlet'; zmin = 15; }
   else if (d.k === 'sea' || d.k === 'ocean') { kind = 'sea'; zmin = 0; }
   else if (d.k === 'lake' || d.k === 'bay') { kind = 'water'; zmin = 11; }
-  else if (d.k === 'island') { kind = 'island'; zmin = 10; }
+  else if (d.k === 'island') { kind = 'island'; zmin = 11; }
   else if (d.k === 'peak' || d.k === 'volcano' || d.k === 'saddle') { kind = 'peak'; zmin = 99; }   // 산은 따로(명산·반경 안)
   else { kind = 'other'; zmin = 15; }   // 이름이 행정 단위가 아닌 마을·신도시 등
   const text = d.n;
