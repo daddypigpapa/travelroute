@@ -240,7 +240,8 @@ def main():
                 run, h = run[1:], h[1:]
             pts += run
             hs += h
-        out.append((g, pts, hs))
+        if len(pts) > 1:   # 아주 짧은 조각만 있던 줄은 남는 점이 없을 수 있다
+            out.append((g, pts, hs))
     n = sum(len(p) for _, p, _ in out)
     buf = bytearray(struct.pack("<II", len(out), n))
     buf += bytes(k for k, _, _ in out)
