@@ -123,7 +123,7 @@ const map = L.map('map', {minZoom: 6, preferCanvas: true,
 // 바탕은 3D와 같은 글자 없는 자체 지도(/base, 서버가 벡터 타일에서 그려 디스크에 보관). 지명은 labels2d.js가
 // labelrules.js 규칙대로 골라 그린다(전에는 OSM 표준 지도 그림이라 글자가 박혀 있어 고를 수 없었다).
 // 상세 타일은 대한민국 범위만(독도까지), 이웃 나라는 지명 없는 윤곽으로 그린다
-L.tileLayer('/base/{z}/{x}/{y}.png?v=2', {   // v: 3D(terrain.js BASE_V)와 같은 판. 바탕 그림이 바뀌면 함께 올린다
+L.tileLayer('/base/{z}/{x}/{y}.png?v=3', {   // v: 3D(terrain.js BASE_V)와 같은 판. 바탕 그림이 바뀌면 함께 올린다
   bounds: [[33.0, 124.5], [38.7, 132.0]], maxZoom: 19, maxNativeZoom: 18,
   updateWhenZooming: false,   // 확대 애니메이션 중에는 타일을 요청하지 않고 끝난 뒤 한 번만
   keepBuffer: 4,              // 화면 밖 타일을 넉넉히 남겨 되돌아올 때 다시 받지 않는다

@@ -176,3 +176,18 @@ def test_admin_list_matches_rules():
     assert any(d["n"] == "기장군" and d.get("m") for d in by("gun"))          # 광역시의 군
     assert any(d["n"] == "장안구" and d["si"] == "수원시" for d in by("hgu"))  # 시의 행정구
     assert len({(d["t"], d["sido"], d["n"], d.get("si")) for d in items if "sido" in d}) == len([d for d in items if "sido" in d])
+
+
+def test_basemap_draws_national_border_but_not_admin_boundaries():
+    # 바탕에는 국경·휴전선(admin_level 2)만 긋고, 시도 경계(4)는 긋지 않는다(행정구역 경계는 나중에 따로 켜는 층)
+    from app import basemap
+    line = [9, _zz(0), _zz(1024), 10, _zz(2048), 0]   # 벡터 (0,1024)~(2048,1024) = 바탕 화소 y 128 가로줄
+    def tile(level):
+        feat = _f(2, 2, _f(2, 2, _packed([0, 0])) + _f(3, 0, 2) + _f(4, 2, _packed(line)))
+        return _f(3, 2, _f(15, 0, 2) + _f(1, 2, b"boundary") + feat + _f(3, 2, b"admin_level")
+                  + _f(4, 2, _f(5, 0, level)) + _f(5, 0, 4096))
+    def px(lv):
+        basemap._cache.clear()   # 해독 결과 캐시(같은 타일 주소)
+        return Image.open(io.BytesIO(basemap.render(12, 0, 0, lambda z, x, y: tile(lv)))).convert("RGB").getpixel((128, 128))
+    assert px(2) != (0xf2, 0xef, 0xe9)   # 국경: 선이 있다
+    assert px(4) == (0xf2, 0xef, 0xe9)   # 시도 경계: 바탕색 그대로

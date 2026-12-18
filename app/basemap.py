@@ -197,10 +197,10 @@ def render(z, x, y, get_pbf):
         for p, t, rings in layers.get("building", []):
             if t == 3:
                 fill(rings, BUILDING, BUILDING_LINE)
+    # 경계선은 국경·휴전선(admin_level 2)만. 행정구역(시도 4 등) 경계는 나중에 따로 켜고 끄는 층으로 그린다
     for p, t, rings in layers.get("boundary", []):
-        lv = p.get("admin_level")
-        if t == 2 and lv in (2, 4) and not p.get("maritime"):
-            line(rings, "#a8a0b8" if lv == 2 else "#c9b8cc", 1.0 if lv == 2 else 0.7)
+        if t == 2 and p.get("admin_level") == 2 and not p.get("maritime"):
+            line(rings, "#a8a0b8", 1.0)
 
     roads = [(p, rings) for p, t, rings in layers.get("transportation", []) if t == 2]
     rail = [r for p, r in roads if p.get("class") in ("rail", "transit") and z >= RAIL[2]]
