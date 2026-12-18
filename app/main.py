@@ -13,7 +13,7 @@ from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
-from . import dem, elevation, net, providers
+from . import basemap, dem, elevation, labels, net, providers
 from .planner import check_rules, plan
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -49,6 +49,37 @@ app.include_router(dem.router)
 def fetch_tile(z, x, y):
     # OSM 타일 정책: net이 앱 이름 User-Agent를 붙이고, 받은 타일은 캐시해 다시 받지 않는다.
     return net.limited_get(f"https://tile.openstreetmap.org/{z}/{x}/{y}.png").content
+
+
+def ofm_pbf(z, x, y):
+    """OpenFreeMap 벡터 타일(디스크 캐시). 3D 바탕과 지명이 함께 쓴다."""
+    return _disk_cached(TILE_DIR / "ofm" / str(z) / str(x) / f"{y}.pbf", lambda: labels.fetch_pbf(z, x, y)).read_bytes()
+
+
+def fetch_base(z, x, y):
+    # 3D 바탕: 글자 없는 지도를 벡터 타일에서 직접 그린다(basemap.py). 지명은 /labels로 따로 그린다
+    return basemap.render(z, x, y, ofm_pbf)
+
+
+def fetch_labels(z, x, y):
+    return labels.to_json(labels.labels_of(ofm_pbf(z, x, y), z, x, y)).encode("utf-8")
+
+
+def _disk_cached(p, fetch):
+    """디스크 캐시: TILE_MAX_AGE 안이면 그대로, 지나면 새로 받고, 받기 실패하면 옛 파일을 쓴다."""
+    fresh = p.exists() and time.time() - p.stat().st_mtime < TILE_MAX_AGE
+    if not fresh:
+        try:
+            data = fetch()
+        except httpx.HTTPError:
+            if not p.exists():
+                raise
+        else:
+            p.parent.mkdir(parents=True, exist_ok=True)
+            tmp = p.with_name(f"{p.stem}.{os.getpid()}.{time.monotonic_ns()}.tmp")
+            tmp.write_bytes(data)
+            os.replace(tmp, p)   # 동시에 같은 타일을 받아도 반쯤 쓴 파일이 보이지 않게
+    return p
 
 
 @app.exception_handler(providers.MissingKey)
@@ -94,20 +125,24 @@ def index():
 def tile(z: int, x: int, y: int):
     if not (0 <= z <= 19 and 0 <= x < 2 ** z and 0 <= y < 2 ** z):
         raise HTTPException(404, "타일 범위 밖")
-    p = TILE_DIR / str(z) / str(x) / f"{y}.png"
-    fresh = p.exists() and time.time() - p.stat().st_mtime < TILE_MAX_AGE
-    if not fresh:
-        try:
-            data = fetch_tile(z, x, y)
-        except httpx.HTTPError:
-            if not p.exists():
-                raise
-        else:
-            p.parent.mkdir(parents=True, exist_ok=True)
-            tmp = p.with_name(f"{y}.{os.getpid()}.{time.monotonic_ns()}.tmp")
-            tmp.write_bytes(data)
-            os.replace(tmp, p)   # 동시에 같은 타일을 받아도 반쯤 쓴 파일이 보이지 않게
+    p = _disk_cached(TILE_DIR / str(z) / str(x) / f"{y}.png", lambda: fetch_tile(z, x, y))
     return FileResponse(p, media_type="image/png", headers={"Cache-Control": "public, max-age=604800"})
+
+
+@app.get("/base/{z}/{x}/{y}.png")
+def base_tile(z: int, x: int, y: int):
+    if not (0 <= z <= 19 and 0 <= x < 2 ** z and 0 <= y < 2 ** z):
+        raise HTTPException(404, "타일 범위 밖")
+    p = _disk_cached(TILE_DIR / "base2" / str(z) / str(x) / f"{y}.png", lambda: fetch_base(z, x, y))
+    return FileResponse(p, media_type="image/png", headers={"Cache-Control": "public, max-age=604800"})
+
+
+@app.get("/labels/{z}/{x}/{y}.json")
+def label_tile(z: int, x: int, y: int):
+    if not (0 <= z <= labels.LABEL_MAX_Z and 0 <= x < 2 ** z and 0 <= y < 2 ** z):
+        raise HTTPException(404, "타일 범위 밖")
+    p = _disk_cached(TILE_DIR / "labels" / str(z) / str(x) / f"{y}.json", lambda: fetch_labels(z, x, y))
+    return FileResponse(p, media_type="application/json", headers={"Cache-Control": "public, max-age=86400"})
 
 
 @app.get("/api/home")

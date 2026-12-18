@@ -25,6 +25,9 @@ const rangesReady = fetch('/dem16/ranges').then(r => r.ok ? r.json() : [])
 const H_UNKNOWN = [0, 2000];
 // 고도 타일은 브라우저가 1년 동안 캐시한다. 서버의 고도 값이 바뀌면 올려서 새로 받게 한다(2: 물가 첨탑 걸러냄)
 const DEM_V = 2;
+// 3D 바탕(서버가 벡터 타일로 그림)도 그리는 방식이 바뀌면 올린다
+const BASE_V = 2;
+const OSM_BASE = new URLSearchParams(location.search).get('base') === 'osm';   // 비교용: 글자 박힌 OSM 바탕
 const ZERO_LAYER = 0;   // 고도 텍스처의 0번 층은 쓰지 않고 0으로 둔다(고도 자료 없는 바다·나라 밖)                       // 아직 모르는 뿌리의 고도 범위(m). 자식은 부모 범위를 물려받는다
 
 const VS = `#version 300 es
@@ -470,7 +473,7 @@ async function load(t) {   // 바탕 지도 타일
   const me = S, ctrl = t.ctrl = new AbortController(), [tl, tr] = tlStart();
   t.state = 1; S.inflight++;
   try {
-    const blob = await fetch(`/tiles/${t.z}/${t.x}/${t.y}.png`, {signal: ctrl.signal}).then(r => r.blob());
+    const blob = await fetch(OSM_BASE ? `/tiles/${t.z}/${t.x}/${t.y}.png` : `/base/${t.z}/${t.x}/${t.y}.png?v=${BASE_V}`, {signal: ctrl.signal}).then(r => r.blob());
     const tf = performance.now();
     const full = await createImageBitmap(blob);   // PNG 해독은 한 번만. 축소본은 해독한 그림에서 만든다(메인 스레드 밖)
     const mips = [full, ...await Promise.all(Array.from({length: MIPS - 1}, (_, k) =>
@@ -511,7 +514,7 @@ function upload(u) {   // draw() 앞머리에서 예산 안에서만 부른다
     e.h = u.buf ? new Uint16Array(u.buf) : new Uint16Array(N * N);   // 404는 바다 0
     gl.activeTexture(gl.TEXTURE0);
     gl.texSubImage3D(gl.TEXTURE_2D_ARRAY, 0, 0, 0, layer, N, N, 1, gl.RG, gl.UNSIGNED_BYTE, new Uint8Array(e.h.buffer));
-    e.layer = layer; e.state = 2;
+    e.layer = layer; e.state = 2; S.elevV++;
   } else {
     const {t, mips} = u, layer = freeLayer(S.cache, S.free);
     if (layer < 0) { t.state = 0; mips.forEach(b => b.close()); return; }
@@ -556,7 +559,8 @@ function settle(now) {
     lim = Math.max(0, p - 0.02);
   }
   const v = S.view;
-  if (!v) { S.view = {gz: gzT, lim, t: now, busy: false}; return; }
+  // 첫 장면 전에는 바로 맞춘다: 고도 타일이 들어오며 눈높이가 움직이면 고를 타일이 바뀌어 첫 장면이 늦어진다
+  if (!v || !S.firstDone) { S.view = {gz: gzT, lim, t: now, busy: false}; return; }
   const f = 1 - Math.exp(-Math.min(now - v.t, 50) / SETTLE_MS);
   v.t = now; v.gz += (gzT - v.gz) * f; v.lim += (lim - v.lim) * f;
   v.busy = Math.abs(gzT - v.gz) > 0.5 || Math.abs(lim - v.lim) > 0.002;
@@ -637,16 +641,123 @@ function draw(now) {
   drawOverlays();
   gpuEnd();
   const t5 = performance.now();
-  S.prof = {upload: t1 - t0, camera: t2 - t1, select: t3 - t2, terrain: t4 - t3, overlays: t5 - t4, cpu: t5 - t0, gpu: S.gpuMs};
+  drawLabels(out, eye);
+  const t6 = performance.now();
+  S.prof = {upload: t1 - t0, camera: t2 - t1, select: t3 - t2, terrain: t4 - t3, overlays: t5 - t4, labels: t6 - t5, cpu: t6 - t0, gpu: S.gpuMs};
   S.frames++;
-  pace(now, t5 - t0 + (S.gpuMs ?? 0));
+  pace(now, t6 - t0 + (S.gpuMs ?? 0));
   if (S.uploads.length || S.anim || S.inertia || S.zoom || S.view.busy) render();   // 남은 올리기·움직임은 다음 프레임에
   emit('render');
   S.zs = out.reduce((a, t) => (a[t.z] = (a[t.z] || 0) + 1, a), {});
   if (!S.firstDone && out.length && !need) {   // 필요한 세밀도의 타일(잎)이 모두 GPU에 올라간 첫 장면
     S.firstDone = true; S.tl.first = performance.now() - S.tl.t0; performance.mark('m3d:first-frame'); S.resolveFirst?.();
+    render();   // 지명은 다음 프레임부터 받고 그린다
   }
   if (!S.raf && !want.size && !S.inflight && !S.uploads.length) emit('idle');
+}
+
+// --- 지명 ---
+// 바탕 지도에 박힌 글자는 확대 단계마다 크기가 두 배까지 바뀌고 산비탈에 휘어 붙는다. 그래서 바탕은 글자 없는 지도를
+// 쓰고, 지명은 서버 /labels(OpenFreeMap 벡터 타일의 점)에서 받아 2D 캔버스에 화면을 향해 같은 크기로 그린다.
+// 지명 타일 단계는 그 자리 바탕 타일보다 한 단계 거칠게(벡터 타일은 512px 기준). 산에 가린 지명은 숨기고,
+// 겹치면 중요한 것(도시 → 읍면 → 마을, 같은 종류는 rank가 작은 것)만 남긴다
+const LAB_MAX_Z = 14, LAB_INFLIGHT = 4, LAB_MAX = 150, HIDE_PER_FRAME = 20, HIDE_EVERY = 4;
+const LAB_KIND = {country: 0, ocean: 0, state: 1, province: 1, sea: 1, city: 2, town: 3, island: 4, village: 5, suburb: 5,
+  peak: 6, volcano: 6, lake: 6, bay: 6, saddle: 7, hamlet: 8, quarter: 8, neighbourhood: 9, isolated_dwelling: 9};
+const LAB_STYLE = {   // [글자 크기 px, 굵기, 색]
+  state: [15, 700, '#444'], province: [15, 700, '#444'], country: [16, 700, '#444'], sea: [14, 400, '#2b6a99'], ocean: [14, 400, '#2b6a99'],
+  city: [15, 700, '#222'], town: [13, 600, '#333'], island: [12, 600, '#333'], village: [12, 400, '#333'], suburb: [12, 400, '#333'],
+  peak: [11, 400, '#6b4423'], volcano: [11, 400, '#6b4423'], saddle: [11, 400, '#6b4423'],
+  lake: [12, 400, '#2b6a99'], bay: [12, 400, '#2b6a99'], hamlet: [11, 400, '#555'], quarter: [11, 400, '#555'],
+  neighbourhood: [11, 400, '#555'], isolated_dwelling: [11, 400, '#555']};
+const FONT = '"Malgun Gothic", "Apple SD Gothic Neo", sans-serif';
+
+function labTile(z, x, y) {
+  const key = `${z}/${x}/${y}`;
+  let l = S.lab.get(key);
+  if (!l) S.lab.set(key, l = {key, z, x, y, state: 0, items: null});
+  return l;
+}
+async function loadLabels(l) {
+  const me = S;
+  l.state = 1; S.labInflight++;
+  try {
+    const r = await fetch(`/labels/${l.z}/${l.x}/${l.y}.json`);
+    const items = r.ok ? await r.json() : [];
+    if (S !== me) return;
+    l.items = items.map(d => {
+      const [x, y] = toMerc(d.lat, d.lng), st = LAB_STYLE[d.k];
+      return {...d, x, y, id: `${d.n}@${d.lat.toFixed(3)},${d.lng.toFixed(3)}`, st,
+        pri: LAB_KIND[d.k] * 1000 + (d.k === 'peak' ? 500 - Math.min(499, (d.e ?? 0) / 4) : d.r),
+        text: d.k === 'peak' && d.e ? `${d.n} ${d.e}m` : d.n};
+    });
+    l.state = 2;
+  } catch (e) {
+    if (S === me) l.state = 0;
+    console.warn('지명 실패', l.key, e);
+  } finally {
+    if (S === me) { S.labInflight--; render(); }
+  }
+}
+// 눈에서 지점까지 지형이 가리는지(CPU 고도로 12군데 확인)
+function hidden(p, eye) {
+  const k = S.zScale;
+  for (let i = 1; i < 12; i++) {
+    const f = i / 12, x = eye[0] + (p[0] - eye[0]) * f, y = eye[1] + (p[1] - eye[1]) * f, z = eye[2] + (p[2] - eye[2]) * f;
+    if (heightAt(S.cam.x + x, S.cam.y + y, S.cam.dist / 300) * k > z + 20 * k) return true;
+  }
+  return false;
+}
+function sprite(d, dpr) {
+  const [size, weight, color] = d.st, mark = d.k === 'peak' || d.k === 'volcano' ? 7 : 0;
+  const g = document.createElement('canvas').getContext('2d'), font = `${weight} ${size}px ${FONT}`;
+  g.font = font;
+  const w = Math.ceil(g.measureText(d.text).width) + 6, h = size + 6 + mark;
+  g.canvas.width = Math.ceil(w * dpr); g.canvas.height = Math.ceil(h * dpr);
+  g.scale(dpr, dpr); g.font = font; g.textAlign = 'center'; g.textBaseline = 'bottom'; g.lineJoin = 'round';
+  if (mark) { g.fillStyle = color; g.beginPath(); g.moveTo(w / 2, h - 7); g.lineTo(w / 2 - 4, h - 1); g.lineTo(w / 2 + 4, h - 1); g.fill(); }
+  g.lineWidth = 3; g.strokeStyle = 'rgba(255,255,255,0.9)'; g.strokeText(d.text, w / 2, h - 1 - mark);
+  g.fillStyle = color; g.fillText(d.text, w / 2, h - 1 - mark);
+  return {c: g.canvas, w, h, dpr};   // 기준점(지면 지점)은 아래 가운데
+}
+function drawLabels(out, eye) {
+  const c = S.lab.canvas, ctx = S.lab.ctx, W = S.canvas.clientWidth, H = S.canvas.clientHeight, dpr = window.devicePixelRatio || 1;
+  if (c.width !== Math.round(W * dpr) || c.height !== Math.round(H * dpr)) { c.width = Math.round(W * dpr); c.height = Math.round(H * dpr); }
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  ctx.clearRect(0, 0, W, H);
+  if (!S.firstDone) return;   // 첫 장면(지형·바탕)이 끝난 뒤에 받고 그린다: 첫 장면 시간을 빼앗지 않게
+  // 그린 바탕 타일마다 지명 타일 하나(한 단계 거칠게). 아직 없으면 받아 오고, 그동안은 받아 둔 조상 타일로 대신
+  const use = new Set(), want = [];
+  for (const t of out) {
+    const z = Math.max(3, Math.min(LAB_MAX_Z, t.z - 1)), s = t.z - z;
+    let l = labTile(z, t.x >> s, t.y >> s);
+    if (l.state === 0) want.push(l);
+    for (let a = l; a; a = a.z > 3 ? S.lab.get(`${a.z - 1}/${a.x >> 1}/${a.y >> 1}`) : null) if (a.state === 2) { use.add(a); break; }
+  }
+  for (const l of want.sort((a, b) => a.z - b.z)) { if (S.labInflight >= LAB_INFLIGHT) break; loadLabels(l); }
+  const seen = new Set(), cand = [];
+  for (const l of use) for (const d of l.items) if (!seen.has(d.id)) { seen.add(d.id); cand.push(d); }
+  cand.sort((a, b) => a.pri - b.pri);
+  const boxes = [], far = S.cam.dist * 6;
+  let n = 0, budget = HIDE_PER_FRAME;
+  for (const d of cand) {
+    if (n >= LAB_MAX) break;
+    if (d.ghV !== S.elevV) { d.gh = heightAt(d.x, d.y); d.ghV = S.elevV; }   // 지면 높이는 고도 타일이 바뀔 때만 다시
+    const p = [d.x - S.cam.x, d.y - S.cam.y, (d.gh + 2) * S.zScale];
+    if (Math.hypot(p[0] - eye[0], p[1] - eye[1], p[2] - eye[2]) > far) continue;
+    const s = project(p);
+    if (!s || s[0] < -50 || s[0] > W + 50 || s[1] < 0 || s[1] > H + 20) continue;
+    if (d.spr?.dpr !== dpr) d.spr = sprite(d, dpr);
+    const sp = d.spr, b = [s[0] - sp.w / 2, s[1] - sp.h, s[0] + sp.w / 2, s[1]];
+    if (b[0] < 0 || b[2] > W || b[1] < 0 || b[3] > H) continue;   // 화면 가장자리에서 잘리는 글자는 그리지 않는다
+    if (boxes.some(o => b[0] < o[2] && b[2] > o[0] && b[1] < o[3] && b[3] > o[1])) continue;
+    // 산에 가렸는지: 한 프레임에 HIDE_PER_FRAME개까지만 새로 재고, 나머지는 몇 프레임 전 결과를 쓴다
+    if (d.hidF == null || (S.frame - d.hidF >= HIDE_EVERY && budget > 0)) { d.hid = hidden(p, eye); d.hidF = S.frame; budget--; }
+    if (d.hid) continue;
+    boxes.push(b); n++;
+    ctx.drawImage(sp.c, b[0], b[1], sp.w, sp.h);
+  }
+  S.lab.shown = n;
 }
 
 // 카메라 움직임: easeTo(측정용 회전)와 끌기 관성
@@ -772,7 +883,12 @@ function pool() {
   canvas.style.cssText = 'width:100%;height:100%;display:block;touch-action:none';
   const gl = canvas.getContext('webgl2', {antialias: false, powerPreference: 'high-performance'});
   if (!gl) throw new Error('WebGL2를 쓸 수 없다');
-  POOL = {canvas, gl, g: setup(gl)};
+  const lab = document.createElement('canvas');   // 지명(2D). 끌기·클릭은 아래 WebGL 캔버스가 받는다
+  lab.style.cssText = 'position:absolute;inset:0;width:100%;height:100%;pointer-events:none';
+  const attr = document.createElement('div');   // 출처 표시(바탕·지명 이용 조건)
+  attr.style.cssText = 'position:absolute;left:4px;bottom:2px;font:11px sans-serif;color:#333;background:rgba(255,255,255,.7);padding:0 4px;pointer-events:none';
+  attr.textContent = '© OpenStreetMap contributors, OpenFreeMap © OpenMapTiles';
+  POOL = {canvas, gl, g: setup(gl), lab, attr};
   bindInput(canvas);
   return POOL;
 }
@@ -784,6 +900,7 @@ export async function enter({container, center, zoom, plan = null, markers = [],
   if (S) exit();
   const {canvas, gl} = p;
   container.appendChild(canvas);
+  container.appendChild(p.lab); container.appendChild(p.attr);
   const [cx, cy] = toMerc(center[0], center[1]);
   const dist = canvas.clientHeight * mpp(zoom) / 2 / Math.tan(FOV / 2) * 1.2;
   S = {canvas, gl, g: p.g, cache: new Map(), roots: [], free: Array.from({length: LAYERS}, (_, i) => LAYERS - 1 - i),
@@ -794,7 +911,8 @@ export async function enter({container, center, zoom, plan = null, markers = [],
     uploads: [], anim: null, inertia: null, level: 0, costs: [], lastDraw: null, ev: {}, api: null,
     tq: gl.getExtension('EXT_disjoint_timer_query_webgl2'), queries: [], q: null, gpuMs: null,
     exag: exaggeration, zScale: exaggeration / Math.cos(center[0] * Math.PI / 180),   // 메르카토르는 위도만큼 늘어난다
-    cam: {x: cx, y: cy, az: 0, pitch: 55 * Math.PI / 180, dist: Math.max(dist, 2000)}, zoom: null, view: null, basis: null};
+    cam: {x: cx, y: cy, az: 0, pitch: 55 * Math.PI / 180, dist: Math.max(dist, 2000)}, zoom: null, view: null, basis: null,
+    lab: Object.assign(new Map(), {canvas: p.lab, ctx: p.lab.getContext('2d'), shown: 0}), labInflight: 0, elevV: 0};
   const [w, s, e, n] = BOUNDS, [x0, y0] = tileOf(...toMerc(n, w), ROOT_Z), [x1, y1] = tileOf(...toMerc(s, e), ROOT_Z);
   for (let y = y0; y <= y1; y++) for (let x = x0; x <= x1; x++) S.roots.push(tile(ROOT_Z, x, y, null));
   buildRoute(plan);
@@ -825,7 +943,7 @@ export function exit() {
   S.ro.disconnect();
   if (S.raf) cancelAnimationFrame(S.raf);
   for (const q of S.queries) gl.deleteQuery(q);   // 문맥은 다음 진입에 다시 쓴다(pool)
-  canvas.remove();
+  canvas.remove(); POOL.lab.remove(); POOL.attr.remove();
   const f = S.settle; S = null; f?.();
   return r;
 }
@@ -870,7 +988,7 @@ export const getMap = () => S && (S.api ??= {
 export const stats = () => S && {frames: S.frames, routeVerts: S.g.route.n, points: S.pts?.length ?? 0, popup: !!S.popup, level: S.level, prof: S.prof, tl: S.tl, uploads: S.uploads.length, ...S.last, zs: S.zs, inflight: S.inflight, loaded: S.loaded,
   gpuTiles: [...S.cache.values()].filter(t => t.state === 2).length, freeLayers: S.free.length,
   elevTiles: [...S.elev.values()].filter(e => e.state === 2 && e.layer !== ZERO_LAYER).length, cam: {...S.cam},
-  gz: S.view?.gz, pitchLim: S.view?.lim};
+  gz: S.view?.gz, pitchLim: S.view?.lim, labels: S.lab.shown, labTiles: S.lab.size};
 // 디버그: 후보의 화면 좌표 (점검 스크립트가 클릭 위치로 쓴다)
 export const markerScreen = () => S?.pts?.filter(q => q.mk).map(q => project(q.pos)) ?? [];
 // 디버그: 카메라를 바로 놓는다 (측정·점검용)
