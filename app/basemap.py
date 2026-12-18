@@ -10,7 +10,7 @@ import io
 from collections import OrderedDict
 from threading import Lock
 
-from PIL import Image, ImageChops, ImageDraw
+from PIL import Image, ImageDraw
 
 from . import labels
 
@@ -116,6 +116,12 @@ def _w(base, z):
     return base * min(8.0, max(0.35, 2 ** ((z - 12) * 0.6)))
 
 
+def render_tile(z, x, y):
+    """그리기 프로세스(main._render_pool)에서 부른다: 벡터 타일은 그 프로세스에서 main.ofm_pbf로(내장 원자료 또는 OpenFreeMap)."""
+    from . import main
+    return render(z, x, y, main.ofm_pbf)
+
+
 def render(z, x, y, get_pbf):
     """바탕 z/x/y → PNG bytes. get_pbf(vz, vx, vy)는 벡터 타일 bytes."""
     vz = max(0, min(labels.LABEL_MAX_Z, z - 1))
@@ -138,17 +144,23 @@ def render(z, x, y, get_pbf):
         if len(rings) == 1:
             d.polygon(rings[0], fill=color, outline=outline)
             return
-        # 짝홀 규칙: 바깥 고리와 구멍(호수 속 섬 등)을 XOR. 이 도형이 차지하는 사각형 안에서만 계산한다
+        # 벡터 타일은 바깥 고리를 시계 방향(화면 좌표에서 넓이 > 0), 구멍을 반대로, 바깥 고리 다음에 그 구멍 순으로 둔다.
+        # 구멍이 없으면(숲·물을 합친 여러 조각) 그냥 하나씩 칠하고, 있으면 가면에 순서대로 바깥=1, 구멍=0으로 칠한다.
+        # (구멍 속 섬은 그 뒤에 오는 바깥 고리라 다시 1). 고리마다 가면을 XOR하던 방식은 칠하기 시간의 40%를 썼다
+        sign = [sum(a[0] * b[1] - b[0] * a[1] for a, b in zip(r, r[1:] + r[:1])) for r in rings]
+        if all(v >= 0 for v in sign):
+            for r in rings:
+                d.polygon(r, fill=color)   # 여러 조각 도형은 전처럼 테두리 없이
+            return
         xs = [q[0] for r in rings for q in r]; ys = [q[1] for r in rings for q in r]
         x0, y0 = max(0, int(min(xs))), max(0, int(min(ys)))
         x1, y1 = min(SIZE, int(max(xs)) + 2), min(SIZE, int(max(ys)) + 2)
         if x1 <= x0 or y1 <= y0:
             return
         mask = Image.new("1", (x1 - x0, y1 - y0), 0)
-        for r in rings:
-            m = Image.new("1", mask.size, 0)
-            ImageDraw.Draw(m).polygon([(px - x0, py - y0) for px, py in r], fill=1)
-            mask = ImageChops.logical_xor(mask, m)
+        md = ImageDraw.Draw(mask)
+        for r, v in zip(rings, sign):
+            md.polygon([(px - x0, py - y0) for px, py in r], fill=1 if v >= 0 else 0)
         img.paste(color, (x0, y0, x1, y1), mask=mask)
 
     def line(rings, color, width):

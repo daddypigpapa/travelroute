@@ -4,7 +4,7 @@ import math
 import os
 import threading
 import time
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import ProcessPoolExecutor, ThreadPoolExecutor
 from contextlib import asynccontextmanager
 from datetime import datetime
 from functools import lru_cache
@@ -16,18 +16,26 @@ from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
-from . import basemap, dem, elevation, labels, net, providers
+from . import basemap, dem, elevation, labels, localtiles, net, providers
 from .planner import check_rules, plan
 
 ROOT = Path(__file__).resolve().parent.parent
 PRESETS = ROOT / "presets"
 TILE_DIR = ROOT / "tile_cache"   # 받은 지도 타일을 디스크에 보관(다시 열 때 인터넷 없이 바로 뜸)
+localtiles.MBTILES = TILE_DIR / "osm" / "korea.mbtiles"   # 내장 남한 원자료(scripts/build_korea_tiles.py)
+localtiles.POLY = TILE_DIR / "osm" / "south-korea.poly"
 TILE_MAX_AGE = 30 * 86400        # 30일 지나면 새로 받는다(받기 실패하면 옛 타일을 그대로 씀)
 @asynccontextmanager
 async def _lifespan(app):
     # B안 3D가 첫 장면에 쓰는 고도 범위표를 미리 만들어 둔다(처음 한 번 약 8초, 뒤로는 새 타일만)
     threading.Thread(target=dem.ranges, daemon=True).start()
+    # 3D 바탕 그리기는 타일당 0.03~0.3초 CPU라, 한 프로세스(GIL)에서는 확대 한 번에 필요한 수십 장이 줄을 서고
+    # 고도·지명 요청까지 뒤로 밀린다(원자료를 내장해 받기 시간이 없어지자 드러났다). 그래서 여러 프로세스에서 그린다
+    global _render_pool
+    _render_pool = ProcessPoolExecutor(max(2, min(8, (os.cpu_count() or 4) - 2)))
     yield
+    _render_pool.shutdown(cancel_futures=True)
+    _render_pool = None
 
 
 app = FastAPI(title="여행 루트 대시보드", lifespan=_lifespan)
@@ -55,12 +63,20 @@ def fetch_tile(z, x, y):
 
 
 def ofm_pbf(z, x, y):
-    """OpenFreeMap 벡터 타일(디스크 캐시). 3D 바탕과 지명이 함께 쓴다."""
+    """벡터 타일. 남한 안은 내장 원자료, 그 밖은 OpenFreeMap(디스크 캐시). 3D 바탕과 지명이 함께 쓴다."""
+    local = localtiles.get(z, x, y)
+    if local is not None:
+        return local
     return _disk_cached(TILE_DIR / "ofm" / str(z) / str(x) / f"{y}.pbf", lambda: labels.fetch_pbf(z, x, y)).read_bytes()
+
+
+_render_pool = None   # 서버가 켜질 때 만든다(_lifespan). 시험(TestClient)에서는 없어서 이 스레드에서 그린다
 
 
 def fetch_base(z, x, y):
     # 3D 바탕: 글자 없는 지도를 벡터 타일에서 직접 그린다(basemap.py). 지명은 /labels로 따로 그린다
+    if _render_pool:
+        return _render_pool.submit(basemap.render_tile, z, x, y).result()
     return basemap.render(z, x, y, ofm_pbf)
 
 
@@ -207,7 +223,7 @@ def prefetch(lat: float, lng: float, r: float, zoom: float, flat: float | None =
     with _prefetch_lock:
         _prefetch_gen[0] += 1
         gen = _prefetch_gen[0]
-        todo = [t for t in tiles if t not in _prefetch_busy
+        todo = [t for t in tiles if t not in _prefetch_busy and not localtiles.covers(*t)
                 and not (TILE_DIR / "ofm" / str(t[0]) / str(t[1]) / f"{t[2]}.pbf").exists()]
         _prefetch_busy.update(todo)
     for t in todo:
