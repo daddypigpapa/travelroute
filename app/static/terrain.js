@@ -64,7 +64,13 @@ void main() {
   float hy = H(ue + vec2(0.0, d)) - H(ue - vec2(0.0, d));
   vec3 n = normalize(vec3(-hx * s, hy * s, 1.0));                 // uv.y는 남쪽으로 커진다
   float l = max(dot(n, normalize(vec3(-1.0, 1.0, 1.4))), 0.0);   // 북서쪽 45° 빛
-  o = vec4(texture(uBase, vUV).rgb * (0.45 + 0.75 * l), 1.0);
+  vec3 c = texture(uBase, vUV).rgb;
+  // 세밀한 타일이 오기 전 거친 조상 타일(z6~)을 크게 늘려 대신 그리면, 1~2화소 도로가 수 km 폭의 분홍·붉은 띠로 번진다.
+  // 바탕 화소 하나가 화면 화소 몇 개로 늘었는지(mag) 보고, 3배를 넘으면 따뜻한 색(도로)만 바탕색 쪽으로 누른다
+  float mag = 1.0 / max(max(fwidth(vUV.x), fwidth(vUV.y)) * float(textureSize(uBase, 0).x), 1e-6);
+  float warm = clamp((c.r - max(c.g, c.b)) * 6.0, 0.0, 1.0);
+  c = mix(c, vec3(0.949, 0.937, 0.914), smoothstep(3.0, 10.0, mag) * warm * 0.85);
+  o = vec4(c * (0.45 + 0.75 * l), 1.0);
 }`;
 
 // 경로 띠: 점마다 정점 2개(양옆). 앞뒤 점의 화면 방향으로 법선을 구해 화소 단위로 벌린다
