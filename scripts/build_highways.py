@@ -50,12 +50,51 @@ def segments():
                 continue
             k = KIND.get(p.get("brunnel"), 0)
             for r in rings:
-                # 타일 완충 구역에 걸친 점은 버린다(이웃 타일과 겹침). 경계의 끊김은 아래 이어 붙이기가 메운다
-                pts = [((x * ext + px) * s - HALF, HALF - (y * ext + py) * s)
-                       for px, py in r if -2 <= px <= ext + 2 and -2 <= py <= ext + 2]
-                if len(pts) > 1:
-                    out.append((k, pts))
+                # 타일 경계에서 정확히 자른다(완충 구역은 이웃 타일과 겹친다). 이웃 타일 조각과 끝점이 경계 위에서
+                # 만나 아래 이어 붙이기가 잇는다. 전에는 완충 구역의 점을 버려, 마지막 안쪽 점부터 경계까지가
+                # 양쪽 타일에서 모두 빠져 수십~수백 m씩 끊겼다
+                for piece in clip(r, ext):
+                    out.append((k, [((x * ext + px) * s - HALF, HALF - (y * ext + py) * s) for px, py in piece]))
     return out
+
+
+def clip(r, ext):
+    """선을 타일 정사각형 [0, ext]²로 자른 조각들(Liang-Barsky)"""
+    pieces, cur = [], []
+    for (x0, y0), (x1, y1) in zip(r, r[1:]):
+        t0, t1, dx, dy = 0.0, 1.0, x1 - x0, y1 - y0
+        ok = True
+        for p, q in ((-dx, x0), (dx, ext - x0), (-dy, y0), (dy, ext - y0)):
+            if p == 0:
+                if q < 0:
+                    ok = False
+                    break
+                continue
+            t = q / p
+            if p < 0:
+                t0 = max(t0, t)
+            else:
+                t1 = min(t1, t)
+            if t0 > t1:
+                ok = False
+                break
+        if not ok:
+            if len(cur) > 1:
+                pieces.append(cur)
+            cur = []
+            continue
+        a, b = (x0 + dx * t0, y0 + dy * t0), (x0 + dx * t1, y0 + dy * t1)
+        if not cur or cur[-1] != a:
+            if len(cur) > 1:
+                pieces.append(cur)
+            cur = [a]
+        cur.append(b)
+        if t1 < 1:   # 밖으로 나갔다
+            pieces.append(cur)
+            cur = []
+    if len(cur) > 1:
+        pieces.append(cur)
+    return [[q for i, q in enumerate(pc) if i == 0 or q != pc[i - 1]] for pc in pieces if len(pc) > 1]
 
 
 def chain(segs):

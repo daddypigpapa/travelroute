@@ -293,7 +293,7 @@ const HW_PULL = 0.004;
 let HIGHWAYS = null, HW_ON = true;
 export function setHighways(on) { HW_ON = !!on; if (S) render(); }
 function loadHighways() {
-  HIGHWAYS ??= fetch('/static/highways.bin?v=2').then(r => r.arrayBuffer()).then(buf => {
+  HIGHWAYS ??= fetch('/static/highways.bin?v=3').then(r => r.arrayBuffer()).then(buf => {
     const dv = new DataView(buf), L = dv.getUint32(0, true), P = dv.getUint32(4, true);
     const kinds = new Uint8Array(buf, 8, L), o = 8 + L + (-L & 3);
     const counts = new Uint32Array(buf.slice(o, o + L * 4)), xyz = new Int32Array(buf.slice(o + L * 4, o + L * 4 + P * 12));

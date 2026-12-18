@@ -28,3 +28,9 @@ def test_highways_file_is_consistent():
     assert len(buf) == o + L * 4 + P * 12
     x, y, z = struct.unpack_from("<3i", buf, o + L * 4)
     assert 13.9e6 < x < 14.5e6 and 3.9e6 < y < 4.6e6 and 0 <= z < 20000   # 남한 안, 높이 0~2000m
+
+
+def test_clip_cuts_exactly_at_tile_edge():
+    from build_highways import clip
+    assert clip([(-50, 10), (50, 10), (150, 10)], 100) == [[(0.0, 10.0), (50.0, 10.0), (100.0, 10.0)]]
+    assert clip([(10, 10), (150, 10), (150, 50), (10, 50)], 100) == [[(10.0, 10.0), (100.0, 10.0)], [(100.0, 50.0), (10.0, 50.0)]]
