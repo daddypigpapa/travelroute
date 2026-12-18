@@ -697,7 +697,7 @@ function peakItem(d, fam) {
     pri: fam ? (d.top10 ? 900 : 2500) - d.e / 10 : 3500 - d.e / 10};   // 10대 명산은 나라 이름 다음(도 이름보다 먼저), 100대는 도시 다음, 반경 안 산은 읍면 다음에 자리 차지
 }
 function loadFamous() {
-  FAMOUS ??= fetch('/static/famous_peaks.json').then(r => r.json()).then(j => j.peaks.map(p => peakItem(p, true)))
+  FAMOUS ??= fetch('/static/famous_peaks.json?v=2').then(r => r.json()).then(j => j.peaks.map(p => peakItem(p, true)))
     .catch(e => { console.warn('명산 목록 실패', e); FAMOUS = null; return []; });
   return FAMOUS;
 }

@@ -2,7 +2,8 @@
 
 100대 명산: 산림청 2002년 10월 선정. 이름·높이·소재지는 위키백과 '대한민국 100대 명산 목록'
 (https://ko.wikipedia.org/wiki/대한민국_100대_명산_목록, CC BY-SA)에서 옮겼다.
-10대 명산: 공식 목록이 없어 전국에 고루 퍼진 국립공원 산 10곳으로 임시로 정했다(TOP10, 고쳐 쓰면 된다).
+10대 명산: 월간산(http://san.chosun.com)이 꼽은 10곳(TOP10).
+같은 이름: 백운산은 광양·포천만 남기고 "백운산(광양)"처럼 지역을 붙인다(정선 백운산은 뺀다). 통영 지리산(사량도)은 뺀다.
 
 정상 좌표 잡는 법: 카카오 키워드 검색("소재지 이름")에서 분류가 산인 곳을 찾고, 그 근처 6km 안의 OSM 봉우리
 (OpenFreeMap 벡터 타일 z12) 중 높이가 목록 높이와 ±30m 안인 가장 가까운 것에 붙인다. 없으면 같은 이름의
@@ -22,7 +23,10 @@ from app import labels, main, providers
 # 카카오 검색이 정상에서 6km 넘게 떨어진 곳(건물 주소 등)을 준 산: OSM 정상 봉우리 좌표를 직접 둔다
 OVERRIDE = {"금정산": (35.2802, 129.0506, "osm:금정산(고당봉)")}
 
-TOP10 = ["한라산", "지리산", "설악산", "오대산", "북한산", "속리산", "계룡산", "덕유산", "가야산", "월출산"]
+TOP10 = ["지리산", "설악산", "북한산", "한라산", "소백산", "덕유산", "속리산", "태백산", "주왕산", "계룡산"]   # 월간산
+# 번호 → 표시 이름(같은 이름 구분). EXCLUDE: 목록에서 뺄 번호(44 정선 백운산, 78 통영 지리산)
+RENAME = {43: "백운산(광양)", 45: "백운산(포천)"}
+EXCLUDE = {44, 78}
 
 # 번호|이름|높이m|소재지 앞머리(같은 이름 구분·검색용)
 LIST = """1|가리산|1050.9|홍천
@@ -161,6 +165,8 @@ def main_():
     for line in LIST.splitlines():
         no, name, h, where = line.split("|")
         h = float(h)
+        if int(no) in EXCLUDE:
+            continue
         if name in OVERRIDE:
             lat, lng, how = OVERRIDE[name]
             rows.append({"no": int(no), "n": name, "e": round(h), "lat": lat, "lng": lng, "top10": name in TOP10, "how": how})
@@ -183,12 +189,12 @@ def main_():
         else:
             d = {"lat": lat, "lng": lng}
             how = "kakao"
-        rows.append({"no": int(no), "n": name, "e": round(h), "lat": round(d["lat"], 5), "lng": round(d["lng"], 5),
-                     "top10": name in TOP10 and not (name == "지리산" and h < 1000), "how": how})
+        rows.append({"no": int(no), "n": RENAME.get(int(no), name), "e": round(h), "lat": round(d["lat"], 5),
+                     "lng": round(d["lng"], 5), "top10": name in TOP10, "how": how})
         report.append(f"{no} {name} {h}: {how} ({addr}, 카카오에서 {km((lat, lng), (d['lat'], d['lng'])):.1f}km)")
     out = Path(main.ROOT) / "app" / "static" / "famous_peaks.json"
     out.write_text(json.dumps({"source": "산림청 100대 명산(2002), 위키백과 '대한민국 100대 명산 목록'. "
-                                         "10대 명산은 임시(scripts/build_famous_peaks.py TOP10)", "peaks": rows},
+                                         "10대 명산은 월간산(http://san.chosun.com)", "peaks": rows},
                               ensure_ascii=False, indent=1), encoding="utf-8")
     print("\n".join(report))
     print(len(rows), "개 저장:", out, file=sys.stderr)

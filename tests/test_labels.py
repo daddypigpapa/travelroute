@@ -159,3 +159,13 @@ def test_peaks_near_radius_height_order_and_route(monkeypatch):
     c = TestClient(main.app)
     assert [d["n"] for d in c.get("/peaks/near", params={"lat": lat, "lng": lng, "r": 5, "n": 1}).json()] == ["높은산"]
     assert c.get("/peaks/near", params={"lat": lat, "lng": lng, "r": 80}).status_code == 400
+
+
+def test_famous_peaks_file():
+    peaks = json.loads((main.ROOT / "app" / "static" / "famous_peaks.json").read_text(encoding="utf-8"))["peaks"]
+    names = [p["n"] for p in peaks]
+    assert len(peaks) == 98 and len(set(names)) == 98            # 같은 이름이 남지 않는다
+    assert sorted(p["n"] for p in peaks if p["top10"]) == sorted(
+        ["지리산", "설악산", "북한산", "한라산", "소백산", "덕유산", "속리산", "태백산", "주왕산", "계룡산"])
+    assert "백운산(광양)" in names and "백운산(포천)" in names and "백운산" not in names
+    assert next(p for p in peaks if p["n"] == "지리산")["e"] == 1915   # 통영 지리산은 빠졌다
