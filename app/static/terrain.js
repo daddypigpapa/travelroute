@@ -60,11 +60,12 @@ void main() {
 // 카메라 쪽 절반은 옆으로 떨어진 거리만 본다: 75°로 기울이면 화면 아래 가까운 땅이 중심에서 반경의 2배보다 멀다.
 // uCut.yz: 앞쪽(화면 위쪽) 수평 단위 벡터, uCut.w: 기준 중심을 화면 중심에서 앞으로 민 거리(3D 포커스 영역의 중심)
 const FAR = `
-uniform vec4 uCut;
+uniform vec4 uCut; uniform float uCutK;   // uCutK: 타원의 긴/짧은 반지름
 float farK(vec2 p) {
   if (uCut.x <= 0.0) return 0.0;
   vec2 f = uCut.yz, s = vec2(f.y, -f.x);
   p -= f * uCut.w;
+  p = f * dot(p, f) + s * dot(p, s) * uCutK;
   float d = length(vec2(dot(p, s), max(dot(p, f), 0.0)));
   return smoothstep(uCut.x * 0.9, uCut.x, d);
 }`;
@@ -275,7 +276,7 @@ function setup(gl) {
   };
   const route = {prog: compile(gl, VS_ROUTE, FS_COLOR), vao: gl.createVertexArray(), buf: gl.createBuffer(), n: 0};
   gl.bindVertexArray(route.vao); attrs(route.buf, [3, 3, 3, 1], 10);
-  Object.assign(route, U(route.prog, 'uMVP', 'uOff', 'uRes', 'uZ', 'uLift', 'uHalf', 'uColor', 'uEye', 'uPull', 'uCut'));
+  Object.assign(route, U(route.prog, 'uMVP', 'uOff', 'uRes', 'uZ', 'uLift', 'uHalf', 'uColor', 'uEye', 'uPull', 'uCut', 'uCutK'));
   const hw = {vao: gl.createVertexArray(), buf: gl.createBuffer(), n: 0, nGround: 0};   // 고속도로: 경로 띠와 같은 셰이더
   gl.bindVertexArray(hw.vao); attrs(hw.buf, [3, 3, 3, 1], 10);
   const pts = {prog: compile(gl, VS_PT, FS_PT), vao: gl.createVertexArray(), buf: gl.createBuffer()};
@@ -283,7 +284,7 @@ function setup(gl) {
   Object.assign(pts, U(pts.prog, 'uMVP'));
   gl.bindVertexArray(null);
   return {prog, vao, meshes, inst, route, hw, pts, uMVP: gl.getUniformLocation(prog, 'uMVP'), uZ: gl.getUniformLocation(prog, 'uZ'),
-    uCells: gl.getUniformLocation(prog, 'uCells'), uCut: gl.getUniformLocation(prog, 'uCut'),
+    uCells: gl.getUniformLocation(prog, 'uCells'), uCut: gl.getUniformLocation(prog, 'uCut'), uCutK: gl.getUniformLocation(prog, 'uCutK'),
     uEye: gl.getUniformLocation(prog, 'uEye'), uFog: gl.getUniformLocation(prog, 'uFog')};
 }
 
@@ -332,11 +333,13 @@ function buildHighways(d) {
   gl.bufferData(gl.ARRAY_BUFFER, v.subarray(0, k), gl.STATIC_DRAW);
   h.n = k / 10;
 }
-function cutNow() {   // FAR의 uCut: 가장 바깥 띠(BANDS-1)의 포커스 영역 반경(메르카토르 m), 앞쪽 수평 방향, 그 중심까지 민 거리
-  const R = radiusKm(zoomNow());
+function cutNow() {   // FAR의 uCut: 가장 바깥 띠(BANDS-1)의 포커스 영역 긴 반지름(메르카토르 m), 앞쪽 수평 방향, 그 중심까지 민 거리.
+  const R = radiusKm(zoomNow());   // S.cutK = 긴/짧은 반지름(옆 거리를 그만큼 늘려 잰다)
+  S.cutK = 1;
   if (!R) return [0, 0, 1, 0];
   const f = focus3d(R * 2 ** (BANDS - 1));
-  return [f.R * f.m, Math.sin(S.cam.az), Math.cos(S.cam.az), f.off];
+  S.cutK = f.a / f.b;
+  return [f.a, f.fx, f.fy, f.off];
 }
 function drawHighways() {
   const {gl, g, cam} = S, h = g.hw, r = g.route, z = zoomNow();
@@ -347,7 +350,7 @@ function drawHighways() {
   gl.uniform2f(r.uOff, HW_ORIGIN[0] - cam.x, HW_ORIGIN[1] - cam.y);
   gl.uniform2f(r.uRes, S.canvas.width / 2, S.canvas.height / 2);
   gl.uniform1f(r.uZ, S.zScale); gl.uniform1f(r.uLift, LIFT_M * S.zScale);
-  gl.uniform3f(r.uEye, ...S.basis.e); gl.uniform1f(r.uPull, HW_PULL); gl.uniform4f(r.uCut, ...S.cut);
+  gl.uniform3f(r.uEye, ...S.basis.e); gl.uniform1f(r.uPull, HW_PULL); gl.uniform4f(r.uCut, ...S.cut); gl.uniform1f(r.uCutK, S.cutK);
   gl.depthMask(false); gl.enable(gl.BLEND);
   gl.depthFunc(gl.LEQUAL);   // 지상·다리: 테두리 → 속
   gl.uniform1f(r.uHalf, (w / 2 + dpr)); gl.uniform4f(r.uColor, ...HW_CASE, 1);
@@ -359,7 +362,7 @@ function drawHighways() {
     gl.drawArrays(gl.TRIANGLE_STRIP, h.nGround, h.n - h.nGround);
   }
   gl.depthFunc(gl.LESS); gl.depthMask(true); gl.disable(gl.BLEND);
-  gl.uniform1f(r.uPull, 0); gl.uniform3f(r.uEye, 0, 0, 0); gl.uniform4f(r.uCut, 0, 0, 1, 0);   // 경로 띠는 당기지도 지우지도 않는다
+  gl.uniform1f(r.uPull, 0); gl.uniform3f(r.uEye, 0, 0, 0); gl.uniform4f(r.uCut, 0, 0, 1, 0); gl.uniform1f(r.uCutK, 1);   // 경로 띠는 당기지도 지우지도 않는다
 }
 
 function buildRoute(plan) {
@@ -772,7 +775,7 @@ function draw(now) {
   gl.uniform1f(g.uZ, S.zScale);
   gl.uniform1f(g.uCells, mesh.cells);
   const cut = S.cut = cutNow();
-  gl.uniform4f(g.uCut, ...cut);
+  gl.uniform4f(g.uCut, ...cut); gl.uniform1f(g.uCutK, S.cutK);
   gl.uniform3f(g.uEye, ...S.basis.e);
   gl.uniform2f(g.uFog, FOG[0] * S.cam.dist, FOG[1] * S.cam.dist);
   gl.bindBuffer(gl.ARRAY_BUFFER, g.inst);
@@ -835,15 +838,32 @@ const ROAD_GAP = 250;   // 같은 도로명은 화면에서 이만큼(px) 떨어
 //   반경은 줌 10 → 40km, 10.9 → 20km, 11.9 → 10km, 12.8 → 5km, 그 뒤로 한 단계마다 반(19 → 약 78m)
 //   3D는 화면 특성상(기울이면 앞쪽이 멀리까지 보인다) 이 포커스 원이 아니라 바깥 큰 원(focus3d)에 규칙을 적용한다
 export const radiusKm = z => z < 10 ? 0 : 40 / 2 ** [10.9, 11.9, 12.8, 13.8, 14.8, 15.8, 16.8, 17.8, 18.8].filter(t => z >= t).length;
-// 3D 포커스 영역: 포커스 원(반경 R)의 아래(카메라 쪽) 끝에서 안으로 접하고 지름이 1.5배인 원.
-// 중심은 화면 위쪽(앞)으로 (k-1)R. 반환: 반경 km, 중심(메르카토르), 중심의 위경도, 앞으로 민 거리(메르카토르 m)
-const FOCUS_K = 1.5;
+// 3D 포커스 영역: 포커스 원(반경 R)의 아래(카메라 쪽) 끝에서 안으로 접하고 지름이 1.5배인 원(앞 끝 2R, 뒤 끝 -R).
+// 기울기 45° 넘게는 앞뒤(화면 세로)로 긴 타원: 45°일 때 그 원의 앞·뒤 끝이 놓이던 화면 높이를 그대로 두고(그 화면 줄이
+// 지금 기울기에서 땅에 닿는 곳이 타원의 앞·뒤 끝), 이심률은 45°에서 0, 최대 기울기(75°)에서 ECC_MAX로 곧게 는다.
+// 반환: R 긴 반지름 km, a·b 긴·짧은 반지름과 off 중심을 앞으로 민 거리(메르카토르 m), 중심 x·y와 위경도, 앞쪽 단위 벡터 fx·fy
+const TILT0 = 45 * Math.PI / 180, ECC_MAX = 0.8;
 function focus3d(R) {
-  const lat0 = toLatLng(S.cam.x, S.cam.y)[0], m = 1000 / Math.cos(lat0 * Math.PI / 180), off = (FOCUS_K - 1) * R * m;
-  const x = S.cam.x + off * Math.sin(S.cam.az), y = S.cam.y + off * Math.cos(S.cam.az), [lat, lng] = toLatLng(x, y);
-  return {R: R * FOCUS_K, x, y, lat, lng, off, m};
+  const lat0 = toLatLng(S.cam.x, S.cam.y)[0], m = 1000 / Math.cos(lat0 * Math.PI / 180);
+  const D = S.cam.dist, p = S.cam.pitch, fx = Math.sin(S.cam.az), fy = Math.cos(S.cam.az);
+  let sn = -R * m, sf = 2 * R * m, e = 0;   // 원의 뒤 끝 -R, 앞 끝 2R(화면 중심에서 앞으로 잰 거리)
+  if (p > TILT0) {
+    // 땅 위 앞쪽 거리 s인 점의 화면 높이(시선 기준 tan) = s·cos p / (s·sin p + D). 거꾸로 화면 높이 t → s
+    const ty = s => s * Math.cos(TILT0) / (s * Math.sin(TILT0) + D), smax = (FOG[0] + FOG[1]) / 2 * D;   // 앞 끝은 지명이 보이는 거리(안개 반)까지
+    const back = t => { const d = Math.cos(p) - t * Math.sin(p); return d > 1e-6 ? Math.min(smax, t * D / d) : smax; };
+    if (sn * Math.sin(TILT0) + D > 0.05 * D) sn = back(ty(sn));   // 45°에서 카메라 뒤인 뒤 끝(바깥 띠)은 그대로
+    sf = back(ty(sf));
+    e = ECC_MAX * Math.min(1, (p - TILT0) / (MAX_PITCH - TILT0));
+  }
+  const a = (sf - sn) / 2, off = (sf + sn) / 2, b = a * Math.sqrt(1 - e * e);
+  const x = S.cam.x + off * fx, y = S.cam.y + off * fy, [lat, lng] = toLatLng(x, y);
+  return {R: a / m, a, b, x, y, lat, lng, off, m, fx, fy};
 }
-const NEAR_MAX = 10, NEAR_ASK = 30;
+const inFocus = (q, F) => {   // 점(메르카토르)이 포커스 영역(타원) 안인가
+  const dx = q.x - F.x, dy = q.y - F.y, u = dx * F.fx + dy * F.fy, v = dx * F.fy - dy * F.fx;
+  return (u / F.a) ** 2 + (v / F.b) ** 2 <= 1;
+};
+const NEAR_MAX = 10, NEAR_ASK = 60;
 // 포커스 밖 단계(C): 띠 k(0 = 포커스 영역)는 줌을 k만큼 낮춘 규칙. 띠 k의 포커스 영역은 반경이 2^k배인 원(같은 식으로 앞으로 민다)이고,
 // 그 안에서 띠 k-1의 원 밖에 있는 산만 그 띠 몫(높은 순 NEAR_MAX)이 된다. 띠를 지나면 안개(D)가 받아 사라지게 한다.
 // 도로는 바탕 그림이 거리에 따라 거친 단계로 그려져(그 단계의 국가도로망 규칙) 저절로 띠마다 줄고, 마지막 띠 밖은 도로색을 지운다(FAR)
@@ -863,9 +883,12 @@ function loadFamous() {
     .catch(e => { console.warn('명산 목록 실패', e); FAMOUS = null; return []; });
   return FAMOUS;
 }
-function nearPeaks(k, R, lat, lng) {   // 띠 k의 포커스 영역 안 산 목록: 반경이 바뀌거나 중심이 반경의 10% 넘게 움직이면 새로 받는다
+function nearPeaks(k, need, lat, lng) {   // 띠 k의 포커스 영역(긴 반지름 need km)을 덮는 원 안 산 목록.
+  // 받아 둔 원이 지금 영역을 덮고(중심 이동 포함) 너무 크지 않으면 그대로 쓴다. 기울기를 바꾸는 동안 매번 받지 않게 1.3배로 넉넉히
+  need = Math.min(need, 60);   // 서버 한도 80km 안(1.3배)
   const v = S.near[k];
-  if (S.nearBusy[k] || (v && v.R === R && kmBetween(v.lat, v.lng, lat, lng) < R * 0.1)) return;
+  if (S.nearBusy[k] || (v && v.R >= need + kmBetween(v.lat, v.lng, lat, lng) && v.R <= need * 2)) return;
+  const R = Math.min(80, need * 1.3);
   const me = S;
   S.nearBusy[k] = true;
   fetch(`/peaks/near?lat=${lat.toFixed(4)}&lng=${lng.toFixed(4)}&r=${R}&n=${NEAR_ASK}`)
@@ -885,16 +908,21 @@ function kmBetween(a, b, c, d) {
 }
 // 시험용 반경 원: 화면 중심에서 지금 반경(radiusKm)만큼, 지면 높이를 따라 그린다
 export function setRadiusCircle(on) { CIRCLE = !!on; if (S) render(); }
-// 시험용 원: 빨강 = 포커스 원, 파랑(k = FOCUS_K) = 3D 포커스 영역(규칙은 이 원에 적용)
-function drawCircle(ctx, R, lat, k = 1, color = 'rgba(220,38,38,0.9)') {
-  const m = 1000 / Math.cos(lat * Math.PI / 180), rm = R * k * m;   // 메르카토르 단위
-  const off = (k - 1) * R * m, cx = S.cam.x + off * Math.sin(S.cam.az), cy = S.cam.y + off * Math.cos(S.cam.az);
+// 시험용: 빨강 = 포커스 원, 파랑 = 3D 포커스 영역(규칙은 여기에 적용, 45° 넘게는 타원)
+function drawCircle(ctx, R, lat, color = 'rgba(220,38,38,0.9)') {   // 빨강: 화면 중심 원
+  const rm = R * 1000 / Math.cos(lat * Math.PI / 180);
+  drawRing(ctx, color, a => [S.cam.x + rm * Math.cos(a), S.cam.y + rm * Math.sin(a)]);
+}
+function drawFocus(ctx, F, color) {   // 파랑: 포커스 영역(타원)
+  drawRing(ctx, color, t => { const u = F.a * Math.cos(t), v = F.b * Math.sin(t); return [F.x + u * F.fx + v * F.fy, F.y + u * F.fy - v * F.fx]; });
+}
+function drawRing(ctx, color, at) {
   ctx.save();
   ctx.strokeStyle = color; ctx.lineWidth = 2; ctx.setLineDash([8, 5]);
   ctx.beginPath();
   let pen = false;
   for (let i = 0; i <= 160; i++) {
-    const a = i / 160 * 2 * Math.PI, x = cx + rm * Math.cos(a), y = cy + rm * Math.sin(a);
+    const [x, y] = at(i / 160 * 2 * Math.PI);
     const s = project([x - S.cam.x, y - S.cam.y, (heightAt(x, y) + 30) * S.zScale]);
     if (!s) { pen = false; continue; }
     if (pen) ctx.lineTo(s[0], s[1]); else ctx.moveTo(s[0], s[1]);
@@ -956,7 +984,7 @@ function drawLabels(out, eye) {
   const zc = zoomNow(), R = radiusKm(zc), [clat, clng] = toLatLng(S.cam.x, S.cam.y);
   if (CIRCLE && R) {
     drawCircle(ctx, R, clat);
-    for (let k = BANDS - 1; k >= 0; k--) drawCircle(ctx, R * 2 ** k, clat, FOCUS_K, `rgba(37,99,235,${k ? 0.45 : 0.9})`);   // 옅은 파랑 = 바깥 띠
+    for (let k = BANDS - 1; k >= 0; k--) drawFocus(ctx, focus3d(R * 2 ** k), `rgba(37,99,235,${k ? 0.45 : 0.9})`);   // 옅은 파랑 = 바깥 띠
   }
   if (!S.famous) loadFamous().then(list => { if (S && !S.famous) { S.famous = list; render(); } });
   if (!S.admin) loadAdmin().then(list => { if (S && !S.admin) { S.admin = list.map(d => ({...d, ...xyOf(d)})); render(); } });
@@ -976,9 +1004,8 @@ function drawLabels(out, eye) {
   for (const l of use) for (const d of l.items) if (d.k !== 'peak' && !seen.has(d.id)) { seen.add(d.id); cand.push(d); }
   const fam = S.famous ?? [];
   cand.push(...(S.admin ?? []), ...famousAt(fam, zc - D3));
-  const inF = (p, F) => Math.hypot(p.x - F.x, p.y - F.y) <= F.R * F.m;
-  FB.forEach((F, k) => {   // 받은 뒤 중심이 조금 움직였어도 지금 그 띠 안(안쪽 띠의 원 밖)의 것만
-    if (S.near[k]?.R === F.R) cand.push(...S.near[k].items.filter(p => inF(p, F) && !(k && inF(p, FB[k - 1]))));
+  FB.forEach((F, k) => {   // 받은 목록(넉넉한 원) 가운데 지금 그 띠 안(안쪽 띠의 영역 밖)의 것만
+    if (S.near[k]) cand.push(...S.near[k].items.filter(p => inFocus(p, F) && !(k && inFocus(p, FB[k - 1]))));
   });
   cand.sort((a, b) => a.pri - b.pri);
   const boxes = [], far = S.cam.dist * (FOG[0] + FOG[1]) / 2, roads = new Map();   // 안개가 반을 넘는 곳의 지명은 없다
