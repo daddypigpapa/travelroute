@@ -140,7 +140,7 @@
 <div id="main">
   <div id="wrap"><div id="map"></div><div id="map3d"></div>
     <div id="topl"><button type="button" id="openTrip" aria-haspopup="dialog">목적지</button><button type="button" id="showOut" hidden>결과</button></div>
-    <div id="ctl"><button id="hw" aria-pressed="true" title="3D에서 고속도로를 따로 또렷하게 (줌 10 이상)">고속도로</button><button id="ring" aria-pressed="false" title="시험용: 산 표시 반경 원 (줌 10 이상)">◎ 반경</button><button class="poi" id="poi-gas" style="--c:#dc2626" aria-pressed="false" title="주유소(오피넷, 줌 12부터, 반경 5km까지)">주유소</button><button class="poi" id="poi-cvs" style="--c:#16a34a" aria-pressed="false" title="편의점(카카오, 줌 14부터)">편의점</button><button class="poi" id="poi-hanaro" style="--c:#b45309" aria-pressed="false" title="하나로마트(카카오, 줌 11부터)">하나로</button><button class="poi" id="poi-stay" style="--c:#7c3aed" aria-pressed="false" title="숙박(카카오 숙박 분류: 호텔·콘도·펜션·모텔 등, 줌 13부터)">숙박</button><button id="cont" aria-pressed="false" title="3D 등고선 (줌 12: 100m 간격, 500m마다 굵게. 줌에 따라 200·50·20m)">등고선</button><button id="wx" aria-pressed="false" title="화면 중심의 강수형태(기상청 단기 육상예보, 육상광역 구역)">날씨</button><button id="wind" aria-pressed="false" title="화면 중심의 바람(기상청 초단기실황). 연기 길이가 풍속">풍량</button><button id="to3d">3D</button>
+    <div id="ctl"><button id="hw" aria-pressed="true" title="3D에서 고속도로를 따로 또렷하게 (줌 10 이상)">고속도로</button><button id="ring" aria-pressed="false" title="시험용: 산 표시 반경 원 (줌 10 이상)">◎ 반경</button><button class="poi" id="poi-gas" style="--c:#dc2626" aria-pressed="false" title="주유소(오피넷, 줌 12부터, 반경 5km까지)">주유소</button><button class="poi" id="poi-cvs" style="--c:#16a34a" aria-pressed="false" title="편의점(카카오, 줌 14부터)">편의점</button><button class="poi" id="poi-hanaro" style="--c:#b45309" aria-pressed="false" title="하나로마트(카카오, 줌 11부터)">하나로</button><button class="poi" id="poi-stay" style="--c:#7c3aed" aria-pressed="false" title="숙박(카카오 숙박 분류: 호텔·콘도·펜션·모텔 등, 줌 13부터)">숙박</button><button class="poi" id="poi-rest" style="--c:#0369a1" aria-pressed="false" title="고속도로 휴게소(한국도로공사 215곳, 줌 8부터)">휴게소</button><button id="cont" aria-pressed="false" title="3D 등고선 (줌 12: 100m 간격, 500m마다 굵게. 줌에 따라 200·50·20m)">등고선</button><button id="wx" aria-pressed="false" title="화면 중심의 강수형태(기상청 단기 육상예보, 육상광역 구역)">날씨</button><button id="wind" aria-pressed="false" title="화면 중심의 바람(기상청 초단기실황). 연기 길이가 풍속">풍량</button><button id="to3d">3D</button>
       <select id="exag" title="고도 과장"><option>1.0</option><option selected>1.5</option><option>2.0</option></select></div>
     <div id="zs"><span class="num" id="zsZoom"></span><span><div class="bar" id="zsBar"></div><span class="num" id="zsLen"></span></span></div></div>
   <div id="profile"></div>
@@ -341,11 +341,18 @@ const POI = {
   gas: {color: '#dc2626', minZoom: 12, maxR: 5},
   cvs: {color: '#16a34a', minZoom: 14, maxR: 3},
   hanaro: {color: '#b45309', minZoom: 11, maxR: 20},
-  stay: {color: '#7c3aed', minZoom: 13, maxR: 4}};
+  stay: {color: '#7c3aed', minZoom: 13, maxR: 4},
+  rest: {color: '#0369a1', minZoom: 8, maxR: 1e9, local: true}};   // 내장 목록(static/restareas.json)에서 고른다
+let REST = null;
+async function restIn(v, r) {
+  REST ??= fetch('/static/restareas.json?v=1').then(x => x.json()).then(j => j.items);
+  return (await REST).filter(it => kmBetween(v, it) <= r);
+}
 const BRAND = {SKE: 'SK에너지', GSC: 'GS칼텍스', HDO: 'HD현대오일뱅크', SOL: 'S-OIL', RTE: '자영 알뜰', RTX: '고속도로 알뜰', NHO: '농협 알뜰', ETC: '자가상표', E1G: 'E1', SKG: 'SK가스'};
 const FUEL = {B027: '휘발유', D047: '경유', K015: 'LPG'};
 const poiState = Object.fromEntries(Object.keys(POI).map(k => [k, {on: false, at: null, items: [], layer: L.layerGroup().addTo(map), busy: false}]));
 function poiHtml(k, it, fuel) {
+  if (k === 'rest') return `<b>${link({name: it.name + ' 휴게소', url: it.url})}</b><br>${esc(it.route)} · ${esc(it.type)}`;
   if (k === 'gas') return `<b>${esc(it.name)}</b><br>${FUEL[fuel] || ''} ${it.price.toLocaleString()}원 · ${esc(BRAND[it.brand] || it.brand)}`;
   const sub = k === 'stay' ? ` <span style="color:#7c3aed">${esc((it.category || '').split(' > ').pop())}</span>` : '';
   return `<b>${link(it)}</b>${sub}<br><span style="color:#666">${esc(it.address)}</span>`;
@@ -383,6 +390,14 @@ async function poiRefresh(k, force = false) {
   st.busy = true;
   try {
     const fuel = document.querySelector('[data-k="vehicle.fuel"]')?.value || 'B027';
+    if (cfg.local) {
+      const items = await restIn(v, Math.max(r, v.r * 1.2));
+      st.at = {lat: v.lat, lng: v.lng, zoom: v.zoom};
+      st.items = items.map(it => ({...it, html: poiHtml(k, it, fuel)}));
+      btn.title = btn.title.replace(/ · .*$/, '') + ` · ${st.items.length}곳`;
+      if (st.on) poiDraw();
+      return;
+    }
     const res = await fetch(`/api/poi?kind=${k}&lat=${v.lat.toFixed(5)}&lng=${v.lng.toFixed(5)}&r=${r.toFixed(2)}&fuel=${fuel}`);
     const d = await res.json();
     if (!res.ok) throw new Error(typeof d.detail === 'string' ? d.detail : res.status);
