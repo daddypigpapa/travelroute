@@ -9,7 +9,28 @@
 <script src="/static/vendor/leaflet.js"></script>
 <style>
   body { margin: 0; font: 14px/1.5 system-ui, sans-serif; display: flex; height: 100vh; }
-  #side { width: 360px; overflow-y: auto; padding: 12px; box-sizing: border-box; border-right: 1px solid #ddd; }
+  /* 결과 창: 평소에는 숨기고, 검색 결과가 나오면 지도 왼쪽 위에 떠 있는 카드로 */
+  #side { position: fixed; left: 12px; top: 56px; bottom: 60px; width: 340px; z-index: 1050; overflow-y: auto;
+    padding: 0 12px 12px; box-sizing: border-box; background: #fff; border: 1px solid #ccc; border-radius: 8px;
+    box-shadow: 0 4px 16px rgba(0,0,0,.2); }
+  #side[hidden] { display: none; }
+  #side .side-h { position: sticky; top: 0; display: flex; justify-content: space-between; align-items: center;
+    margin: 0 -12px; padding: 8px 12px; background: #fff; border-bottom: 1px solid #eee; font-weight: 600; }
+  .x { width: auto; margin: 0; padding: 0 6px; border: 0; background: none; font-size: 18px; line-height: 1; cursor: pointer; color: #555; }
+  /* 왼쪽 위 '목적지' 버튼(2D·3D 모두 지도 위) */
+  #topl { position: absolute; top: 10px; left: 10px; z-index: 1001; display: flex; gap: 4px; }
+  #topl button { width: auto; margin: 0; padding: 6px 14px; border: 1px solid #ccc; border-radius: 18px; background: #fff;
+    box-shadow: 0 2px 6px rgba(0,0,0,.15); font: inherit; font-weight: 600; cursor: pointer; }
+  #topl #showOut { font-weight: 400; }
+  .leaflet-top.leaflet-right { top: 40px; }   /* 확대·축소 버튼은 오른쪽 위 조작 버튼 아래로 */
+  /* 출발·도착 검색 창(모달) */
+  #trip { width: 360px; max-width: calc(100vw - 32px); padding: 0; border: 0; border-radius: 10px; box-shadow: 0 10px 40px rgba(0,0,0,.3); }
+  #trip::backdrop { background: rgba(0,0,0,.35); }
+  #trip form { padding: 0 16px 14px; }
+  #trip .side-h { display: flex; justify-content: space-between; align-items: center; margin: 0 -16px 10px; padding: 10px 16px;
+    border-bottom: 1px solid #eee; font-weight: 600; font-size: 15px; }
+  #trip label input { width: 200px; }
+  #tripMsg { min-height: 1.5em; font-size: 13px; }
   #main { flex: 1; display: flex; flex-direction: column; min-width: 0; }
   #wrap { flex: 1; position: relative; }
   #map, #map3d { position: absolute; inset: 0; background: #aad3df; }
@@ -35,7 +56,6 @@
   .acc-b { display: grid; grid-template-rows: 0fr; transition: grid-template-rows .25s ease; }
   .acc-b > div { overflow: hidden; }
   .acc.open > .acc-b { grid-template-rows: 1fr; }
-  #side { padding-bottom: 64px; }   /* 떠 있는 프리셋 버튼에 결과가 가리지 않게 */
   #presetBtn { position: fixed; left: 12px; bottom: 12px; z-index: 1100; width: auto; margin: 0; padding: 8px 14px;
     border: 1px solid #ccc; border-radius: 20px; background: #fff; box-shadow: 0 2px 8px rgba(0,0,0,.15); cursor: pointer; }
   #presetName { color: #777; }
@@ -53,23 +73,28 @@
   #zs .bar { border: 2px solid #333; border-top: 0; height: 6px; box-sizing: border-box; }
   #zs .num { font-variant-numeric: tabular-nums; }
   @media (prefers-reduced-motion: reduce) { .acc-b, #presetPop, .acc-h::after { transition: none; } }
-  @media (max-width: 700px) { body { flex-direction: column; } #side { width: 100%; height: 55vh; } }
+  @media (max-width: 700px) { #side { left: 8px; right: 8px; width: auto; top: 52px; bottom: 56px; } }
 </style>
 </head>
 <body>
-<div id="side">
-  <fieldset><legend>여행</legend>
-    <label>출발 <input id="origin" placeholder="집 주소나 장소명"></label>
-    <label>도착 <input id="destination" placeholder="강릉역"></label>
-    <div class="acc" id="opts">
-      <button type="button" class="acc-h" aria-expanded="false">옵션</button>
-      <div class="acc-b"><div>
-        <label>출발 시각 <input id="depart" type="datetime-local"></label>
-        <label>출발 시 잔량(%) <input id="start_fuel_pct" type="number" value="100"></label>
-      </div></div>
-    </div>
-  </fieldset>
-  <button id="go">루트 검색</button>
+<!-- 출발·도착 검색: 왼쪽 위 '목적지' 버튼을 누르면 뜨는 모달. 검색이 되면 닫히고 결과 창이 뜬다 -->
+<dialog id="trip" aria-labelledby="tripTitle"><form id="tripForm">
+  <div class="side-h"><span id="tripTitle">목적지 검색</span><button type="button" class="x" id="tripClose" aria-label="닫기">✕</button></div>
+  <label>출발 <input id="origin" placeholder="집 주소나 장소명" autocomplete="off"></label>
+  <label>도착 <input id="destination" placeholder="강릉역" autocomplete="off"></label>
+  <div class="acc" id="opts">
+    <button type="button" class="acc-h" aria-expanded="false">옵션</button>
+    <div class="acc-b"><div>
+      <label>출발 시각 <input id="depart" type="datetime-local"></label>
+      <label>출발 시 잔량(%) <input id="start_fuel_pct" type="number" value="100"></label>
+    </div></div>
+  </div>
+  <div id="tripMsg" aria-live="polite"></div>
+  <button id="go" type="submit">루트 검색</button>
+</form></dialog>
+<!-- 결과 창: 평소에는 숨김 -->
+<div id="side" hidden>
+  <div class="side-h"><span>경로</span><button type="button" class="x" id="sideClose" aria-label="결과 닫기">✕</button></div>
   <div id="out"></div>
 </div>
 <!-- 규칙 프리셋: 평소에는 왼쪽 아래 떠 있는 버튼만. 누르면 위로 펼쳐지는 창 -->
@@ -111,6 +136,7 @@
 </div></div>
 <div id="main">
   <div id="wrap"><div id="map"></div><div id="map3d"></div>
+    <div id="topl"><button type="button" id="openTrip" aria-haspopup="dialog">목적지</button><button type="button" id="showOut" hidden>결과</button></div>
     <div id="ctl"><button id="hw" aria-pressed="true" title="3D에서 고속도로를 따로 또렷하게 (줌 10 이상)">고속도로</button><button id="ring" aria-pressed="false" title="시험용: 산 표시 반경 원 (줌 10 이상)">◎ 반경</button><button id="to3d">3D</button>
       <select id="exag" title="고도 과장"><option>1.0</option><option selected>1.5</option><option>2.0</option></select></div>
     <div id="zs"><span class="num" id="zsZoom"></span><span><div class="bar" id="zsBar"></div><span class="num" id="zsLen"></span></span></div></div>
@@ -118,8 +144,9 @@
 </div>
 <script>
 // preferCanvas: 경로선(수천 점)·후보 마커를 SVG 대신 캔버스 한 장에 그려 이동·확대가 가볍다
-const map = L.map('map', {minZoom: 6, preferCanvas: true,
+const map = L.map('map', {minZoom: 6, preferCanvas: true, zoomControl: false,
   maxBounds: [[24, 108], [48, 149]], maxBoundsViscosity: 1}).setView([36.3, 128.0], 7);
+L.control.zoom({position: 'topright'}).addTo(map);   // 왼쪽 위는 '목적지' 버튼과 결과 창 자리
 // 바탕은 3D와 같은 글자 없는 자체 지도(/base, 서버가 벡터 타일에서 그려 디스크에 보관). 지명은 labels2d.js가
 // labelrules.js 규칙대로 골라 그린다(전에는 OSM 표준 지도 그림이라 글자가 박혀 있어 고를 수 없었다).
 // 상세 타일은 대한민국 범위만(독도까지), 이웃 나라는 지명 없는 윤곽으로 그린다
@@ -304,16 +331,31 @@ $('to3d').onclick = () => app3d.on ? app3d.exit() : app3d.enter();
 $('exag').onchange = () => app3d.m3d?.setExaggeration(Number($('exag').value));
 if (new URLSearchParams(location.search).get('debug') === '1') import('/static/debug.js');
 
-$('go').onclick = async () => {
+// 목적지 모달과 결과 창
+const showSide = on => { $('side').hidden = !on; $('showOut').hidden = on || !window.lastPlan; };
+$('openTrip').onclick = () => { setPop(false); $('tripMsg').textContent = ''; $('trip').showModal(); $('destination').focus(); };
+$('tripClose').onclick = () => $('trip').close();
+$('trip').addEventListener('click', e => { if (e.target === $('trip')) $('trip').close(); });   // 바깥(어두운 곳) 누르면 닫기
+$('sideClose').onclick = () => showSide(false);
+$('showOut').onclick = () => showSide(true);
+$('tripForm').onsubmit = async e => {
+  e.preventDefault();
+  if (!$('destination').value.trim()) { $('tripMsg').innerHTML = '<span class="err">도착지를 입력하세요</span>'; $('destination').focus(); return; }
+  $('go').disabled = true;
+  $('tripMsg').textContent = '검색 중…';
+  try { await search(); } catch (err) { $('tripMsg').innerHTML = `<span class="err">${esc(String(err.message || err))}</span>`; }
+  finally { $('go').disabled = false; }
+};
+async function search() {
   // 화면에서 바꾼 옵션을 임시 프리셋으로 저장해 검색에 쓴다
   await fetch('/api/presets/_현재', {method: 'PUT', headers: {'Content-Type': 'application/json'},
     body: JSON.stringify(collect())});
-  $('out').textContent = '검색 중…';
   const res = await fetch('/api/plan', {method: 'POST', headers: {'Content-Type': 'application/json'},
     body: JSON.stringify({origin: $('origin').value, destination: $('destination').value,
       depart: $('depart').value, start_fuel_pct: Number($('start_fuel_pct').value), preset: '_현재'})});
   const d = await res.json();
-  if (!res.ok) { $('out').innerHTML = `<p class="err">${esc(typeof d.detail === 'string' ? d.detail : '입력값을 확인하세요')}</p>`; return; }
+  if (!res.ok) { $('tripMsg').innerHTML = `<span class="err">${esc(typeof d.detail === 'string' ? d.detail : '입력값을 확인하세요')}</span>`; return; }
+  $('trip').close();
   layer.clearLayers(); cursor2d.remove();
   window.lastPlan = d;
   const pm = planMarkers(d);
@@ -321,7 +363,7 @@ $('go').onclick = async () => {
   if (app3d.on) app3d.m3d.setPlan(d, pm);
   showProfile(d);
   const line = L.polyline(d.path.map(([x, y]) => [y, x]), {color: '#2563eb'}).addTo(layer);
-  map.fitBounds(line.getBounds());
+  map.fitBounds(line.getBounds(), {paddingTopLeft: [innerWidth > 700 ? 370 : 20, 60], paddingBottomRight: [20, 20]});   // 결과 창에 가리지 않게
   let h = `<h3>요약</h3>${esc(d.origin[2])} → ${esc(d.destination[2])}<br>${d.summary.km}km · 운전 ${Math.floor(d.summary.drive_min/60)}시간 ${d.summary.drive_min%60}분 · ${d.summary.days}일`;
   const num = k => Number(document.querySelector(`[data-k="${k}"]`).value);
   if (!d.lodging.length) h += `<h3>🛏 숙소</h3><div class="c">필요 없음: 운전이 하루 상한 ${num('lodging.daily_drive_h')}시간 이내입니다.</div>`;
@@ -345,7 +387,8 @@ $('go').onclick = async () => {
   });
   if (d.profile_error) h += `<div class="c err">${esc(d.profile_error)}</div>`;
   $('out').innerHTML = h;
-};
+  showSide(true);
+}
 const now = new Date(); now.setMinutes(now.getMinutes() - now.getTimezoneOffset());
 $('depart').value = now.toISOString().slice(0, 16);
 loadPresets('기본');
