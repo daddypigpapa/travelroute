@@ -335,10 +335,16 @@ export function setContours(on) { CONTOURS = !!on; if (S) render(); }
 export function setHighways(on) { HW_ON = !!on; if (S) render(); }
 // 등산로(토글, 산림청 자료): index.html이 화면 중심에 온 산 하나의 줄만 골라 {lines, xyz}(highways.bin과 같은 꼴)로 넘긴다.
 // 고속도로와 같은 띠로 줌 11부터 가는 갈색 선. 산이 바뀔 때마다 띠를 다시 만든다(산 하나 = 수백~수천 점)
-const TR_ZOOM = 11, TR_FILL = hex('#9a3412'), TR_CASE = [1, 1, 1];
+const TR_ZOOM = 11, TR_ALL = 14, TR_FILL = hex('#9a3412'), TR_CASE = [1, 1, 1];
 let TR_DATA = null;
 export function setTrails(d) { TR_DATA = d || null; if (S) { buildTrails(); render(); } }
-function buildTrails() { const h = S.g.tr; h.n = 0; h.nGround = 0; if (TR_DATA?.lines.length) buildHighways(TR_DATA, h); }
+function buildTrails() {
+  const h = S.g.tr; h.n = 0; h.nGround = 0;
+  if (!TR_DATA?.lines.length) return;
+  buildHighways(TR_DATA, h);
+  if (!TR_DATA.lines[0].tunnel) return;
+  h.nGround = 0;   // 주 등산로가 하나도 없으면 buildHighways가 전부를 앞쪽으로 셈한다
+}
 function loadHighways() { HIGHWAYS ??= loadLines('/static/highways.bin?v=4', '고속도로'); return HIGHWAYS; }
 function loadLines(url, what) {
   return fetch(url).then(r => r.arrayBuffer()).then(buf => {
@@ -381,10 +387,10 @@ function cutNow() {   // FAR의 uCut: 가장 바깥 띠(BANDS-1)의 포커스 �
   S.cutK = f.a / f.b;
   return [f.a, f.fx, f.fy, f.off];
 }
-function drawTrails() {
+function drawTrails() {   // 주 등산로(0..nGround)는 줌 11부터, 샛길(nGround..n)은 줌 14부터 가늘고 흐리게
   const {gl, g, cam} = S, h = g.tr, r = g.route, z = zoomNow();
   if (!h.n || z < TR_ZOOM - 0.5) return;
-  const dpr = window.devicePixelRatio || 1, w = Math.min(1.2 + (z - TR_ZOOM) * 0.4, 3) * dpr;   // 줌 11 1.2px → 15 2.8px
+  const dpr = window.devicePixelRatio || 1, w = Math.min(1.5 + (z - TR_ZOOM) * 0.4, 3.2) * dpr;   // 줌 11 1.5px → 15 3.1px
   gl.useProgram(r.prog); gl.bindVertexArray(h.vao);
   gl.uniformMatrix4fv(r.uMVP, false, S.mvp);
   gl.uniform2f(r.uOff, HW_ORIGIN[0] - cam.x, HW_ORIGIN[1] - cam.y);
@@ -392,10 +398,16 @@ function drawTrails() {
   gl.uniform1f(r.uZ, S.zScale); gl.uniform1f(r.uLift, LIFT_M * S.zScale);
   gl.uniform3f(r.uEye, ...S.basis.e); gl.uniform1f(r.uPull, HW_PULL); gl.uniform4f(r.uCut, ...S.cut); gl.uniform1f(r.uCutK, S.cutK);
   gl.depthMask(false); gl.enable(gl.BLEND); gl.depthFunc(gl.LEQUAL);
+  if (h.n > h.nGround && z >= TR_ALL - 0.5) {
+    gl.uniform1f(r.uHalf, w * 0.3 + 0.6 * dpr); gl.uniform4f(r.uColor, ...TR_CASE, 0.4);
+    gl.drawArrays(gl.TRIANGLE_STRIP, h.nGround, h.n - h.nGround);
+    gl.uniform1f(r.uHalf, w * 0.3); gl.uniform4f(r.uColor, ...TR_FILL, 0.7);
+    gl.drawArrays(gl.TRIANGLE_STRIP, h.nGround, h.n - h.nGround);
+  }
   gl.uniform1f(r.uHalf, w / 2 + 0.8 * dpr); gl.uniform4f(r.uColor, ...TR_CASE, 0.55);
-  gl.drawArrays(gl.TRIANGLE_STRIP, 0, h.n);
+  gl.drawArrays(gl.TRIANGLE_STRIP, 0, h.nGround);
   gl.uniform1f(r.uHalf, w / 2); gl.uniform4f(r.uColor, ...TR_FILL, 0.95);
-  gl.drawArrays(gl.TRIANGLE_STRIP, 0, h.n);
+  gl.drawArrays(gl.TRIANGLE_STRIP, 0, h.nGround);
   gl.depthFunc(gl.LESS); gl.depthMask(true); gl.disable(gl.BLEND);
   gl.uniform1f(r.uPull, 0); gl.uniform3f(r.uEye, 0, 0, 0); gl.uniform4f(r.uCut, 0, 0, 1, 0); gl.uniform1f(r.uCutK, 1);
 }

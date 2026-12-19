@@ -422,15 +422,15 @@ setInterval(() => { for (const k of Object.keys(POI)) poiRefresh(k); }, 1500);
 // trails.json(산마다 줄 범위·경계상자)을 한 번 받아 두고, 중심에서 1.5km 안에 길이 있는 산 중 가장 가까운 산을 고른다.
 // 3D는 엔진에 그 산의 줄만 넘기고(setTrails), 2D는 같은 줄을 캔버스 선으로 그린다
 let trailOn = false, TRAILS = null, trailSel = null;
-const TRAIL_NEAR = 1500;   // m(메르카토르, 위도 37°에서 실제 약 1.2km)
+const TRAIL_NEAR = 1500, TRAIL_ALL = 14;   // 줌 11~13은 주 등산로만, 14부터 샛길(점선)도   // m(메르카토르, 위도 37°에서 실제 약 1.2km)
 const trailLayer = L.layerGroup().addTo(map), trailCanvas = L.canvas({padding: 0.3});
 function trailData() {
-  TRAILS ??= Promise.all([fetch('/static/trails.bin?v=2').then(r => r.arrayBuffer()), fetch('/static/trails.json?v=2').then(r => r.json())]).then(([buf, idx]) => {
+  TRAILS ??= Promise.all([fetch('/static/trails.bin?v=6').then(r => r.arrayBuffer()), fetch('/static/trails.json?v=6').then(r => r.json())]).then(([buf, idx]) => {
     const dv = new DataView(buf), Ln = dv.getUint32(0, true), P = dv.getUint32(4, true), o = 8 + Ln + (-Ln & 3);
     const counts = new Uint32Array(buf.slice(o, o + Ln * 4)), xyz = new Int32Array(buf.slice(o + Ln * 4, o + Ln * 4 + P * 12));
-    const start = new Uint32Array(Ln);
+    const kinds = new Uint8Array(buf, 8, Ln).slice(), start = new Uint32Array(Ln);
     for (let i = 1; i < Ln; i++) start[i] = start[i - 1] + counts[i - 1] * 3;
-    return {counts, xyz, start, mts: idx.mountains};
+    return {counts, xyz, start, kinds, mts: idx.mountains};
   });
   return TRAILS;
 }
@@ -460,24 +460,29 @@ async function trailUpdate() {
   }
   const t = await trailData();
   if (!trailOn) return;
-  const m = trailPick(t, ...toMercXY(v.lat, v.lng));
-  if (m === trailSel?.m) return;
+  const m = trailPick(t, ...toMercXY(v.lat, v.lng)), all = v.zoom >= TRAIL_ALL;
+  if (m === trailSel?.m && (app3d.on || all === trailSel?.all)) return;
   trailLayer.clearLayers();
   if (!m) { trailSel = null; app3d.m3d?.setTrails?.(null); btn.title = base + ' · 화면 중심 가까이에 등산로 자료가 있는 산이 없습니다'; return; }
+  // 주 등산로(종류 1) 먼저, 샛길은 뒤에. 엔진은 샛길을 터널 자리(nGround 뒤)에 두고 줌 14부터 가늘게 그린다
   const lines = [];
-  for (let i = m.a; i < m.a + m.n; i++) lines.push({tunnel: false, a: t.start[i], n: t.counts[i]});
-  trailSel = {m, d: {lines, xyz: t.xyz}};
-  btn.title = `${base} · ${m.name} (등산로 ${m.n}줄)`;
+  for (let i = m.a; i < m.a + m.n; i++) lines.push({tunnel: t.kinds[i] !== 1, a: t.start[i], n: t.counts[i]});
+  lines.sort((a, b) => a.tunnel - b.tunnel);
+  trailSel = {m, all, d: {lines, xyz: t.xyz}};
+  const nMain = lines.filter(l => !l.tunnel).length;
+  btn.title = `${base} · ${m.name} (주 등산로 ${nMain}줄, 샛길 ${lines.length - nMain}줄은 줌 ${TRAIL_ALL}부터)`;
   app3d.m3d?.setTrails?.(trailSel.d);
   if (app3d.on) return;
   const R = 6378137;
   for (const l of lines) {
+    if (l.tunnel && !all) continue;
     const ll = [];
     for (let j = 0; j < l.n; j++) {
       const x = t.xyz[l.a + j * 3], y = t.xyz[l.a + j * 3 + 1];
       ll.push([(2 * Math.atan(Math.exp(y / R)) - Math.PI / 2) * 180 / Math.PI, x / R * 180 / Math.PI]);
     }
-    L.polyline(ll, {renderer: trailCanvas, color: '#9a3412', weight: 2.5, opacity: 0.9, interactive: false}).addTo(trailLayer);
+    L.polyline(ll, l.tunnel ? {renderer: trailCanvas, color: '#9a3412', weight: 1.5, opacity: 0.8, dashArray: '4 4', interactive: false}
+      : {renderer: trailCanvas, color: '#9a3412', weight: 2.5, opacity: 0.95, interactive: false}).addTo(trailLayer);
   }
 }
 function trailDraw() { trailSel = null; trailLayer.clearLayers(); trailUpdate(); }   // 2D↔3D 전환: 다시 그린다
