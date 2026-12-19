@@ -379,25 +379,25 @@ function drawHighways() {
 }
 
 // --- 바람(A안: 지표 한 층) ---
-// 가상 영역: 파란 원(포커스, 화면 중심 뒤 R ~ 앞 2R)의 수평 지름 3R을 긴 지름으로, 이심률 0.5(짧은 반지름 = 긴 반지름 × 0.87)인
-// 타원. 그 안에서만 연기가 지형을 타고 흐른다. 바람장은 화면 중심 둘레 정사각 격자(256칸, 한 변 4.6R, 북쪽 위)에서
-// windworker.js가 계산하고(입력 바람 한 값 + 지형), 바람·포커스 반경이 바뀌거나 중심이 0.3R 넘게 옮겨지면 다시 계산한다.
+// 영역: 파란 포커스 영역(focus3d, 기울기에 따라 원 → 세로 타원) 전체. 그 안에서만 연기가 지형을 타고 흐르고,
+// 줄기는 화면 기준으로 고르게(할턴 수열) 골라 영역 안인 것만 뿌린다. 바람장은 영역 중심 둘레 정사각 격자(256칸, 북쪽 위,
+// 한 변 = 영역 긴 반지름 × 2.3)에서 windworker.js가 계산하고(입력 바람 한 값 + 지형), 바람·반경이 바뀌거나
+// 영역 중심이 0.3R 넘게 옮겨지거나 영역 크기가 25% 넘게 바뀌면 다시 계산한다.
 // 연기 길이 = 그 자리 풍속: 꼬리는 WIND_T초 동안 지나온 자리이고, 화면 중심 깊이에서 1 m/s가 40px이 되게 빠르기를 맞춘다
 let WIND = null, WIND_WORKER = null;
-// 줄기 수는 풍속에 반비례(줄기가 길수록 적게)해서 화면을 덮는 양을 비슷하게 둔다: 2.5 m/s 이하 WIND_PARTS개
-const WIND_N = 256, WIND_PARTS = 600, WIND_K = 20, WIND_T = 1.6, WIND_PX = 40, WIND_LIFT = 25, WIND_ECC = 0.5;
+// 줄기 수는 풍속에 반비례(줄기가 길수록 적게)해서 화면을 덮는 양을 비슷하게 둔다: 2.5 m/s 이하 WIND_PARTS개(처음 600의 2/3)
+const WIND_N = 256, WIND_PARTS = 400, WIND_K = 20, WIND_T = 1.6, WIND_PX = 40, WIND_LIFT = 25;
 export function setWind(w) {   // {vec(불어오는 쪽, 도), wsd(m/s)} 또는 null
   WIND = w && w.vec != null && w.wsd != null ? w : null;
   if (!S) return;
   S.wind = WIND ? {field: null, want: null, busy: false, parts: null, last: 0, missing: 0} : null;
   render();
 }
-function windArea() {   // 지금 카메라의 가상 타원(메르카토르): 중심, 긴 반지름 a(옆), 짧은 반지름 b(앞뒤), 앞 방향
+function windArea() {   // 지금 카메라의 파란 포커스 영역(메르카토르): 중심, 옆 반지름 a, 앞뒤 반지름 b, 앞 방향
   const R = radiusKm(zoomNow());
   if (!R) return null;
-  const lat = toLatLng(S.cam.x, S.cam.y)[0], m = 1000 / Math.cos(lat * Math.PI / 180);
-  const fx = Math.sin(S.cam.az), fy = Math.cos(S.cam.az), a = 1.5 * R * m;
-  return {R, m, a, b: a * Math.sqrt(1 - WIND_ECC ** 2), x: S.cam.x + 0.5 * R * m * fx, y: S.cam.y + 0.5 * R * m * fy, fx, fy};
+  const F = focus3d(R);
+  return {R, m: F.m, a: F.b, b: F.a, x: F.x, y: F.y, fx: F.fx, fy: F.fy};
 }
 const windQ = (A, x, y) => {   // 타원 안 정도(1 = 가장자리)
   const dx = x - A.x, dy = y - A.y, f = dx * A.fx + dy * A.fy, s = dx * A.fy - dy * A.fx;
@@ -408,12 +408,12 @@ function windIdle() {   // 고도 타일이 다 올라온 뒤: 비어 있던 칸
   if (!W || W.busy) return;
   const A = windArea();
   if (!A) return;
-  const F = W.field, half = 2.3 * A.R * A.m;
-  const moved = !F || F.R !== A.R || Math.hypot(F.cx - S.cam.x, F.cy - S.cam.y) > 0.3 * A.R * A.m || F.wind !== WIND;
+  const F = W.field, half = 1.15 * Math.max(A.a, A.b);
+  const moved = !F || F.R !== A.R || Math.hypot(F.cx - A.x, F.cy - A.y) > 0.3 * A.R * A.m || Math.abs(F.half / half - 1) > 0.25 || F.wind !== WIND;
   // 고도 타일이 덜 올라와 빈 칸이 많았으면 몇 번 더(바다는 고도 타일이 없어 늘 비므로 3번까지만)
   if (!(moved || (F.missing > 0 && F.retry < 3)) || performance.now() - W.last < 1000) return;
   W.busy = true; W.last = performance.now();
-  const n = WIND_N, dx = 2 * half / n, x0 = S.cam.x - half + dx / 2, y0 = S.cam.y - half + dx / 2;
+  const n = WIND_N, dx = 2 * half / n, x0 = A.x - half + dx / 2, y0 = A.y - half + dx / 2;
   const tiles = [...S.elev.values()].filter(t => t.state === 2 && t.h && t.layer !== ZERO_LAYER).filter(t => {
     const sz = tileSize(t.z), w = -HALF + t.x * sz, nn = HALF - t.y * sz;
     return w < x0 + 2 * half && w + sz > x0 && nn > y0 && nn - sz < y0 + 2 * half;
@@ -426,7 +426,7 @@ function windIdle() {   // 고도 타일이 다 올라온 뒤: 비어 있던 칸
     h[j * n + i] = v ?? 0;
   }
   const to = (WIND.vec + 180) * Math.PI / 180, id = performance.now();
-  const job = {id, R: A.R, cx: S.cam.x, cy: S.cam.y, x0, y0, dx, n, h, wind: WIND, missing: missing > n * n * 0.02 ? missing : 0, retry: moved ? 0 : F.retry + 1};
+  const job = {id, R: A.R, cx: A.x, cy: A.y, half, x0, y0, dx, n, h, wind: WIND, missing: missing > n * n * 0.02 ? missing : 0, retry: moved ? 0 : F.retry + 1};
   WIND_WORKER ??= new Worker('/static/windworker.js');
   const me = S;
   WIND_WORKER.onmessage = e => {
@@ -459,20 +459,19 @@ function windSample(F, x, y) {   // 격자 쌍선형: [u, v, 높이] 또는 격�
   const L = A => (A[k] * (1 - a) + A[k + 1] * a) * (1 - b) + (A[k + n] * (1 - a) + A[k + n + 1] * a) * b;
   return [L(F.u), L(F.v), L(F.h)];
 }
+// 할턴 수열(겹치지 않게 고르게 퍼지는 0~1 수)
+const halton = (i, b) => { let f = 1, r = 0; for (i += 1; i > 0; i = Math.floor(i / b)) { f /= b; r += f * (i % b); } return r; };
 function windSpawn(p, A, F) {
-  // 화면에서 고르게: 화면 점을 골라 땅으로 내리고 타원 안이면 쓴다. 땅에서 고르게 뿌리면 원근 때문에 가까운 쪽(화면을
-  // 넓게 차지하는 좁은 땅)은 드문드문하고 먼 쪽은 몰려 보인다
-  const Wd = S.canvas.clientWidth, Hd = S.canvas.clientHeight;
-  for (let tries = 0; tries < 12; tries++) {
-    const g = ground(S.basis, Math.random() * Wd, Math.random() * Hd);
+  // 화면 기준으로 고르게: 줄기 i는 화면의 제 자리(할턴 수열 + 조금 흔들림)를 땅으로 내려, 파란 영역 안이면 거기서
+  // 다시 태어난다. 땅 기준으로 뿌리면 기울였을 때 멀리 길게 늘어난 영역에 몰려 가까운 쪽이 빈다
+  const Wd = S.canvas.clientWidth, Hd = S.canvas.clientHeight, ok = () => windQ(A, p.x, p.y) < 0.97 && windSample(F, p.x, p.y);
+  for (let tries = 0; tries < 16; tries++) {
+    const j = tries ? 0.5 : 0.04;   // 첫 번째는 제 자리 근처, 안 되면 아무 데나
+    const u = (halton(p.i, 2) + (Math.random() - 0.5) * j + 1) % 1, v = (halton(p.i, 3) + (Math.random() - 0.5) * j + 1) % 1;
+    const g = ground(S.basis, (tries ? Math.random() : u) * Wd, (tries ? Math.random() : v) * Hd);
     if (!g) continue;
     p.x = S.cam.x + g[0]; p.y = S.cam.y + g[1];
-    if (windQ(A, p.x, p.y) < 0.95 && windSample(F, p.x, p.y)) { p.age = 0; p.life = 3 + Math.random() * 4; p.n = 0; p.acc = 0; return; }
-  }
-  for (let tries = 0; tries < 8; tries++) {   // 화면에 타원이 거의 없으면 타원 안 고른 점
-    const r = Math.sqrt(Math.random()), t = Math.random() * 2 * Math.PI, s = r * Math.cos(t) * A.a, f = r * Math.sin(t) * A.b;
-    p.x = A.x + s * A.fy + f * A.fx; p.y = A.y - s * A.fx + f * A.fy;
-    if (windSample(F, p.x, p.y)) break;
+    if (ok()) break;
   }
   p.age = 0; p.life = 3 + Math.random() * 4; p.n = 0; p.acc = 0;
 }
@@ -486,10 +485,11 @@ function drawWind() {
   const speed = WIND_PX * mppC / WIND_T;   // 1 m/s → 초당 메르카토르 m
   if (!W.parts) {
     const cnt = Math.round(WIND_PARTS * Math.min(1, 2.5 / Math.max(0.5, WIND.wsd)));
-    W.parts = Array.from({length: cnt}, () => ({tr: new Float32Array(K * 3)}));
+    W.parts = Array.from({length: cnt}, (_, i) => ({i, tr: new Float32Array(K * 3)}));
     for (const p of W.parts) { windSpawn(p, A, F); p.age = Math.random() * p.life; }
   }
   const dpr = window.devicePixelRatio || 1, zs = S.zScale, cx = S.cam.x, cy = S.cam.y, step = WIND_T / K;
+  const eye = S.basis.e, pxAt = 2 * Math.tan(FOV / 2) / S.canvas.height;   // 눈에서 거리 1인 곳의 장치 화소 하나 크기
   const verts = W.verts ??= new Float32Array(WIND_PARTS * (2 * (K + 1) + 2) * 5);
   let nv = 0;
   const put = (x, y, z, al, side) => { const o = nv++ * 5; verts[o] = x; verts[o + 1] = y; verts[o + 2] = z; verts[o + 3] = al; verts[o + 4] = side; };
@@ -502,27 +502,30 @@ function drawWind() {
     if (p.acc >= step || !p.n) {   // 꼬리 점: step초마다 하나(가장 오래된 것부터 밀려난다)
       p.acc = 0;
       p.tr.copyWithin(3, 0, (K - 1) * 3);
-      p.tr[0] = p.x; p.tr[1] = p.y; p.tr[2] = w[2];
+      p.tr[0] = p.x; p.tr[1] = p.y; p.tr[2] = p.z = heightAt(p.x, p.y);   // 높이는 올라온 가장 세밀한 고도 타일에서(격자 높이는 거칠어 능선에 묻힌다)
       p.n = Math.min(K, p.n + 1);
     }
     if (p.n < 2) continue;
     // 가장자리·나고 사라질 때 옅게
-    const q = windQ(A, p.x, p.y), fade = Math.min(1, p.age / 0.6, (p.life - p.age) / 1, (1 - q) / 0.3);
+    const q = windQ(A, p.x, p.y), fade = Math.min(1, p.age / 0.6, (p.life - p.age) / 1, (1 - q) / 0.1);
     if (fade <= 0.01) continue;
-    // 띠: 머리(지금 위치) → 꼬리. 옆 방향은 땅 위 수평으로, 너비는 화면 중심 깊이 기준 머리 1.6px → 꼬리 5px
-    const pts = [[p.x, p.y, w[2]]];
+    // 띠: 머리(지금 위치) → 꼬리. 띠는 늘 눈을 향하게(옆 = 진행 방향 × 시선) 세우고, 너비는 화면에서 머리 1.6px → 꼬리 5px
+    const pts = [[p.x, p.y, p.z]];
     for (let k = 0; k < p.n; k++) pts.push([p.tr[k * 3], p.tr[k * 3 + 1], p.tr[k * 3 + 2]]);
     const m = pts.length;
     for (let k = 0; k < m; k++) {
       const a = pts[Math.max(0, k - 1)], b = pts[Math.min(m - 1, k + 1)];
-      let tx = a[0] - b[0], ty = a[1] - b[1];
-      const l = Math.hypot(tx, ty) || 1; tx /= l; ty /= l;
-      const f = 1 - k / (m - 1), half = (0.8 + 1.7 * (1 - f)) * dpr * mppC, al = fade * (0.04 + 0.36 * f);
       const X = pts[k][0] - cx, Y = pts[k][1] - cy, Z = (pts[k][2] + WIND_LIFT) * zs;
-      if (k === 0) put(X - ty * half, Y + tx * half, Z, 0, -1);   // 앞 띠와 잇는 퇴화 삼각형
-      put(X - ty * half, Y + tx * half, Z, al, -1);
-      put(X + ty * half, Y - tx * half, Z, al, 1);
-      if (k === m - 1) put(X + ty * half, Y - tx * half, Z, 0, 1);
+      const tx = a[0] - b[0], ty = a[1] - b[1], tz = (a[2] - b[2]) * zs;          // 진행 방향
+      const vx = X - eye[0], vy = Y - eye[1], vz = Z - eye[2], dist = Math.hypot(vx, vy, vz);
+      let sx = ty * vz - tz * vy, sy = tz * vx - tx * vz, sz = tx * vy - ty * vx;  // 옆 = 진행 × 시선
+      const l = Math.hypot(sx, sy, sz) || 1;
+      const f = 1 - k / (m - 1), half = (0.8 + 1.7 * (1 - f)) * dpr * dist * pxAt / l, al = fade * (0.05 + 0.45 * f);
+      sx *= half; sy *= half; sz *= half;
+      if (k === 0) put(X - sx, Y - sy, Z - sz, 0, -1);   // 앞 띠와 잇는 퇴화 삼각형
+      put(X - sx, Y - sy, Z - sz, al, -1);
+      put(X + sx, Y + sy, Z + sz, al, 1);
+      if (k === m - 1) put(X + sx, Y + sy, Z + sz, 0, 1);
     }
   }
   W.nv = nv;
