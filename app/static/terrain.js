@@ -861,14 +861,17 @@ function kmBetween(a, b, c, d) {
 }
 // 시험용 반경 원: 화면 중심에서 지금 반경(radiusKm)만큼, 지면 높이를 따라 그린다
 export function setRadiusCircle(on) { CIRCLE = !!on; if (S) render(); }
-function drawCircle(ctx, R, lat) {
-  const rm = R * 1000 / Math.cos(lat * Math.PI / 180);   // 메르카토르 단위
+// 시험용 둘째 원: 포커스 원의 아래(카메라 쪽) 끝에서 안으로 접하고 지름이 1.5배. 중심은 화면 위쪽(앞)으로 0.5R
+const CIRCLE2 = 1.5;
+function drawCircle(ctx, R, lat, k = 1, color = 'rgba(220,38,38,0.9)') {
+  const m = 1000 / Math.cos(lat * Math.PI / 180), rm = R * k * m;   // 메르카토르 단위
+  const off = (k - 1) * R * m, cx = S.cam.x + off * Math.sin(S.cam.az), cy = S.cam.y + off * Math.cos(S.cam.az);
   ctx.save();
-  ctx.strokeStyle = 'rgba(220,38,38,0.9)'; ctx.lineWidth = 2; ctx.setLineDash([8, 5]);
+  ctx.strokeStyle = color; ctx.lineWidth = 2; ctx.setLineDash([8, 5]);
   ctx.beginPath();
   let pen = false;
   for (let i = 0; i <= 160; i++) {
-    const a = i / 160 * 2 * Math.PI, x = S.cam.x + rm * Math.cos(a), y = S.cam.y + rm * Math.sin(a);
+    const a = i / 160 * 2 * Math.PI, x = cx + rm * Math.cos(a), y = cy + rm * Math.sin(a);
     const s = project([x - S.cam.x, y - S.cam.y, (heightAt(x, y) + 30) * S.zScale]);
     if (!s) { pen = false; continue; }
     if (pen) ctx.lineTo(s[0], s[1]); else ctx.moveTo(s[0], s[1]);
@@ -928,7 +931,7 @@ function drawLabels(out, eye) {
   ctx.clearRect(0, 0, W, H);
   if (!S.firstDone) return;   // 첫 장면(지형·바탕)이 끝난 뒤에 받고 그린다: 첫 장면 시간을 빼앗지 않게
   const zc = zoomNow(), R = radiusKm(zc), [clat, clng] = toLatLng(S.cam.x, S.cam.y);
-  if (CIRCLE && R) drawCircle(ctx, R, clat);
+  if (CIRCLE && R) { drawCircle(ctx, R, clat); drawCircle(ctx, R, clat, CIRCLE2, 'rgba(37,99,235,0.9)'); }
   if (!S.famous) loadFamous().then(list => { if (S && !S.famous) { S.famous = list; render(); } });
   if (!S.admin) loadAdmin().then(list => { if (S && !S.admin) { S.admin = list.map(d => ({...d, ...xyOf(d)})); render(); } });
   if (R) nearPeaks(R, clat, clng);
