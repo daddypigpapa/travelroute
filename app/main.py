@@ -16,7 +16,7 @@ from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
-from . import basemap, dem, elevation, labels, localtiles, net, providers
+from . import basemap, dem, elevation, labels, localtiles, net, providers, weather
 from .planner import check_rules, plan
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -242,6 +242,18 @@ def peaks_near(lat: float, lng: float, r: float = 40, n: int = 30):
 @lru_cache(maxsize=256)
 def _peaks_near(lat, lng, r, n):
     return labels.peaks_near(lat, lng, r, n, ofm_pbf)
+
+
+@app.get("/api/weather")
+def api_weather(lat: float, lng: float):
+    """화면 중심의 강수형태(가까운 예보 지점이 속한 육상광역 구역의 단기 육상예보)."""
+    return weather.land(lat, lng)
+
+
+@app.get("/api/wind")
+def api_wind(lat: float, lng: float):
+    """화면 중심의 풍향(불어오는 쪽, 도)·풍속(m/s). 초단기실황 5km 격자."""
+    return weather.wind(lat, lng)
 
 
 @app.get("/api/home")

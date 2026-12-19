@@ -39,6 +39,7 @@
   #ctl button, #ctl select { width: auto; margin: 0; padding: 4px 10px; }
   #hw[aria-pressed="true"] { background: #fce7ec; border-color: #c8385a; color: #9f1239; }
   #ring[aria-pressed="true"] { background: #fee2e2; border-color: #dc2626; color: #b91c1c; }
+  #wx[aria-pressed="true"], #wind[aria-pressed="true"] { background: #e0f2fe; border-color: #0284c7; color: #075985; }
   #profile { height: 120px; border-top: 1px solid #ddd; box-sizing: border-box; }
   fieldset { border: 1px solid #ddd; border-radius: 6px; margin: 0 0 10px; padding: 8px; }
   legend { font-weight: 600; }
@@ -137,7 +138,7 @@
 <div id="main">
   <div id="wrap"><div id="map"></div><div id="map3d"></div>
     <div id="topl"><button type="button" id="openTrip" aria-haspopup="dialog">목적지</button><button type="button" id="showOut" hidden>결과</button></div>
-    <div id="ctl"><button id="hw" aria-pressed="true" title="3D에서 고속도로를 따로 또렷하게 (줌 10 이상)">고속도로</button><button id="ring" aria-pressed="false" title="시험용: 산 표시 반경 원 (줌 10 이상)">◎ 반경</button><button id="to3d">3D</button>
+    <div id="ctl"><button id="hw" aria-pressed="true" title="3D에서 고속도로를 따로 또렷하게 (줌 10 이상)">고속도로</button><button id="ring" aria-pressed="false" title="시험용: 산 표시 반경 원 (줌 10 이상)">◎ 반경</button><button id="wx" aria-pressed="false" title="화면 중심의 강수형태(기상청 단기 육상예보, 육상광역 구역)">날씨</button><button id="wind" aria-pressed="false" title="화면 중심의 바람(기상청 초단기실황). 연기 길이가 풍속">풍량</button><button id="to3d">3D</button>
       <select id="exag" title="고도 과장"><option>1.0</option><option selected>1.5</option><option>2.0</option></select></div>
     <div id="zs"><span class="num" id="zsZoom"></span><span><div class="bar" id="zsBar"></div><span class="num" id="zsLen"></span></span></div></div>
   <div id="profile"></div>
@@ -328,6 +329,59 @@ map.on('zoom move resize', showScale);
 (function tick() { if (app3d.on) showScale(); requestAnimationFrame(tick); })();
 map.whenReady(showScale);
 $('to3d').onclick = () => app3d.on ? app3d.exit() : app3d.enter();
+
+// 날씨·풍량(오른쪽 위 토글): 화면 중심 기준으로 서버(기상청)에 묻고, 화면 위 오버레이(weatherfx.js)로 그린다.
+// 중심이 2km 넘게 옮겨지거나 10분이 지나면 다시 묻는다(서버도 30분·10분씩 보관). ?wx=rain|shower|sleet|snow로 강수를 강제(시험용)
+const WX_KIND = {1: 'rain', 2: 'sleet', 3: 'snow', 4: 'shower'};
+const DIR16 = ['북', '북북동', '북동', '동북동', '동', '동남동', '남동', '남남동', '남', '남남서', '남서', '서남서', '서', '서북서', '북서', '북북서'];
+const wxForce = new URLSearchParams(location.search).get('wx');
+const wx = {on: false, windOn: false, fx: null, at: {wx: null, wind: null}};
+function centerNow() {
+  const v = app3d.on && app3d.m3d?.view?.();
+  if (v) return {lat: v.lat, lng: v.lng, az: v.az || 0, pitch: v.pitch || 0};
+  const c = map.getCenter();
+  return {lat: c.lat, lng: c.lng, az: 0, pitch: 0};
+}
+async function wxFx() { return wx.fx ??= import('/static/weatherfx.js').then(m => { m.mount($('wrap'), centerNow); return window.weatherFx = m; }); }
+const kmBetween = (a, b) => Math.hypot(a.lat - b.lat, (a.lng - b.lng) * Math.cos(a.lat * Math.PI / 180)) * 111;
+async function wxRefresh(kind, force = false) {
+  const c = centerNow(), prev = wx.at[kind];
+  if (!force && prev && kmBetween(prev, c) < 2 && Date.now() - prev.t < 600000) return;
+  wx.at[kind] = {lat: c.lat, lng: c.lng, t: Date.now()};
+  const btn = $(kind === 'wx' ? 'wx' : 'wind');
+  try {
+    const r = await fetch(`/api/${kind === 'wx' ? 'weather' : 'wind'}?lat=${c.lat.toFixed(4)}&lng=${c.lng.toFixed(4)}`);
+    const d = await r.json();
+    if (!r.ok) throw new Error(typeof d.detail === 'string' ? d.detail : r.status);
+    const fx = await wxFx();
+    if (kind === 'wx') {
+      if (!wx.on) return;
+      const k = wxForce || WX_KIND[d.prep] || null;
+      fx.setPrecip(k);
+      btn.textContent = `날씨 · ${wxForce ? {rain: '비', shower: '소나기', sleet: '비/눈', snow: '눈'}[wxForce] + '(시험)' : d.prep_name}`;
+      btn.title = `${d.region_name} · ${d.point} 예보: ${d.wf ?? '-'} (강수확률 ${d.pop ?? '-'}%, ${d.tm_fc?.slice(8, 10)}시 발표)`;
+    } else {
+      if (!wx.windOn) return;
+      fx.setWind(d);
+      btn.textContent = d.wsd == null ? '풍량 · -' : `풍량 · ${DIR16[Math.round(d.vec / 22.5) % 16]} ${d.wsd}m/s`;
+      btn.title = `초단기실황 ${d.base?.slice(8, 10)}시 · 격자 ${d.nx},${d.ny} · ${d.vec}°에서 불어옴. 연기 길이가 풍속`;
+    }
+  } catch (e) {
+    wx.at[kind] = null;
+    btn.title = `날씨 정보를 받지 못함: ${e.message}`;
+  }
+}
+$('wx').onclick = async () => {
+  wx.on = !wx.on; $('wx').setAttribute('aria-pressed', String(wx.on));
+  if (wx.on) wxRefresh('wx', true);
+  else { $('wx').textContent = '날씨'; (await wx.fx)?.setPrecip(null); }
+};
+$('wind').onclick = async () => {
+  wx.windOn = !wx.windOn; $('wind').setAttribute('aria-pressed', String(wx.windOn));
+  if (wx.windOn) wxRefresh('wind', true);
+  else { $('wind').textContent = '풍량'; (await wx.fx)?.setWind(null); }
+};
+setInterval(() => { if (wx.on) wxRefresh('wx'); if (wx.windOn) wxRefresh('wind'); }, 1500);
 $('exag').onchange = () => app3d.m3d?.setExaggeration(Number($('exag').value));
 if (new URLSearchParams(location.search).get('debug') === '1') import('/static/debug.js');
 
