@@ -140,7 +140,7 @@
 <div id="main">
   <div id="wrap"><div id="map"></div><div id="map3d"></div>
     <div id="topl"><button type="button" id="openTrip" aria-haspopup="dialog">목적지</button><button type="button" id="showOut" hidden>결과</button></div>
-    <div id="ctl"><button id="hw" aria-pressed="true" title="3D에서 고속도로를 따로 또렷하게 (줌 10 이상)">고속도로</button><button id="ring" aria-pressed="false" title="시험용: 산 표시 반경 원 (줌 10 이상)">◎ 반경</button><button class="poi" id="poi-gas" style="--c:#dc2626" aria-pressed="false" title="주유소(오피넷, 줌 12부터, 반경 5km까지)">주유소</button><button class="poi" id="poi-cvs" style="--c:#16a34a" aria-pressed="false" title="편의점(카카오, 줌 14부터)">편의점</button><button class="poi" id="poi-hanaro" style="--c:#b45309" aria-pressed="false" title="하나로마트(카카오, 줌 11부터)">하나로</button><button id="cont" aria-pressed="false" title="3D 등고선 (줌 12: 100m 간격, 500m마다 굵게. 줌에 따라 200·50·20m)">등고선</button><button id="wx" aria-pressed="false" title="화면 중심의 강수형태(기상청 단기 육상예보, 육상광역 구역)">날씨</button><button id="wind" aria-pressed="false" title="화면 중심의 바람(기상청 초단기실황). 연기 길이가 풍속">풍량</button><button id="to3d">3D</button>
+    <div id="ctl"><button id="hw" aria-pressed="true" title="3D에서 고속도로를 따로 또렷하게 (줌 10 이상)">고속도로</button><button id="ring" aria-pressed="false" title="시험용: 산 표시 반경 원 (줌 10 이상)">◎ 반경</button><button class="poi" id="poi-gas" style="--c:#dc2626" aria-pressed="false" title="주유소(오피넷, 줌 12부터, 반경 5km까지)">주유소</button><button class="poi" id="poi-cvs" style="--c:#16a34a" aria-pressed="false" title="편의점(카카오, 줌 14부터)">편의점</button><button class="poi" id="poi-hanaro" style="--c:#b45309" aria-pressed="false" title="하나로마트(카카오, 줌 11부터)">하나로</button><button class="poi" id="poi-stay" style="--c:#7c3aed" aria-pressed="false" title="숙박(카카오 숙박 분류: 호텔·콘도·펜션·모텔 등, 줌 13부터)">숙박</button><button id="cont" aria-pressed="false" title="3D 등고선 (줌 12: 100m 간격, 500m마다 굵게. 줌에 따라 200·50·20m)">등고선</button><button id="wx" aria-pressed="false" title="화면 중심의 강수형태(기상청 단기 육상예보, 육상광역 구역)">날씨</button><button id="wind" aria-pressed="false" title="화면 중심의 바람(기상청 초단기실황). 연기 길이가 풍속">풍량</button><button id="to3d">3D</button>
       <select id="exag" title="고도 과장"><option>1.0</option><option selected>1.5</option><option>2.0</option></select></div>
     <div id="zs"><span class="num" id="zsZoom"></span><span><div class="bar" id="zsBar"></div><span class="num" id="zsLen"></span></span></div></div>
   <div id="profile"></div>
@@ -340,13 +340,15 @@ $('to3d').onclick = () => app3d.on ? app3d.exit() : app3d.enter();
 const POI = {
   gas: {color: '#dc2626', minZoom: 12, maxR: 5},
   cvs: {color: '#16a34a', minZoom: 14, maxR: 3},
-  hanaro: {color: '#b45309', minZoom: 11, maxR: 20}};
+  hanaro: {color: '#b45309', minZoom: 11, maxR: 20},
+  stay: {color: '#7c3aed', minZoom: 13, maxR: 4}};
 const BRAND = {SKE: 'SK에너지', GSC: 'GS칼텍스', HDO: 'HD현대오일뱅크', SOL: 'S-OIL', RTE: '자영 알뜰', RTX: '고속도로 알뜰', NHO: '농협 알뜰', ETC: '자가상표', E1G: 'E1', SKG: 'SK가스'};
 const FUEL = {B027: '휘발유', D047: '경유', K015: 'LPG'};
 const poiState = Object.fromEntries(Object.keys(POI).map(k => [k, {on: false, at: null, items: [], layer: L.layerGroup().addTo(map), busy: false}]));
 function poiHtml(k, it, fuel) {
   if (k === 'gas') return `<b>${esc(it.name)}</b><br>${FUEL[fuel] || ''} ${it.price.toLocaleString()}원 · ${esc(BRAND[it.brand] || it.brand)}`;
-  return `<b>${link(it)}</b><br><span style="color:#666">${esc(it.address)}</span>`;
+  const sub = k === 'stay' ? ` <span style="color:#7c3aed">${esc((it.category || '').split(' > ').pop())}</span>` : '';
+  return `<b>${link(it)}</b>${sub}<br><span style="color:#666">${esc(it.address)}</span>`;
 }
 function poiView() {
   const v = app3d.on && app3d.m3d?.view?.();

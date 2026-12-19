@@ -245,7 +245,7 @@ def _peaks_near(lat, lng, r, n):
 
 
 # 시설 토글(주유소·편의점·하나로마트): 화면 중심과 반경(km) 안. 같은 칸·반경은 5분 동안 서버가 보관한다
-POI_KINDS = {"gas": "주유소", "cvs": "편의점", "hanaro": "하나로마트"}
+POI_KINDS = {"gas": "주유소", "cvs": "편의점", "hanaro": "하나로마트", "stay": "숙박"}
 _poi_cache, _poi_lock = {}, threading.Lock()
 
 
@@ -266,8 +266,12 @@ def api_poi(kind: str, lat: float, lng: float, r: float = 3, fuel: str = "B027")
     else:
         dy, dx = r / 111.0, r / (111.0 * math.cos(math.radians(lat)))
         rect = (lng - dx, lat - dy, lng + dx, lat + dy)
-        items = providers.places_rect(rect, category="CS2") if kind == "cvs" else \
-            [p for p in providers.places_rect(rect, query="하나로마트") if "하나로" in p["name"]]
+        if kind == "cvs":
+            items = providers.places_rect(rect, category="CS2")
+        elif kind == "stay":   # 카카오 숙박(AD5): 호텔·콘도·펜션·모텔 등
+            items = providers.places_rect(rect, category="AD5")
+        else:
+            items = [p for p in providers.places_rect(rect, query="하나로마트") if "하나로" in p["name"]]
     out = {"kind": kind, "lat": lat, "lng": lng, "r": r, "items": items}
     with _poi_lock:
         if len(_poi_cache) > 500:
