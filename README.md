@@ -88,7 +88,7 @@ python -m venv .venv
 - 주유소: 오피넷 반경 검색(5km까지), 줌 12부터
 - 편의점: 카카오 분류 CS2, 줌 14부터. 카카오가 한 번에 45곳까지만 주므로 도심에선 화면 일부만 채워질 수 있다
 - 숙박: 카카오 숙박 분류 AD5(호텔·콘도·펜션·모텔 등, 팝업에 종류), 줌 13부터. 45곳 상한은 편의점과 같다
-- 휴게소: 보이는 범위의 고속도로휴게소를 카카오에서 실시간으로(넓으면 최대 3×3칸으로 나눠 동시에), 줌 10부터. 노선·운영 유형은 한국도로공사 휴게소 현황 215곳(공공데이터포털 15164198)을 카카오 장소 ID로 맞춘 내장 목록 `app/static/restareas.json`(이름·노선·유형·장소 ID·URL만, 좌표 없음. 카카오는 장소 ID·URL만 저장 허용)에서. `scripts/build_restareas.py data/restarea/restarea.csv`로 다시 만든다
+- 휴게소: 한국도로공사 휴게소 현황 215곳 중 도로공사 위치 API(data.ex.co.kr 휴게소 위치정보, key.env `koreaex_open_key`)에 좌표가 있는 172곳을 내장(`app/static/restareas.json`: 이름·노선·유형·좌표 + 링크용 카카오 장소 ID·URL)해 줌 8부터. 도로공사 위치 자료에 없는 곳(광주대구선 등 43곳)과 민자 휴게소는 줌 10부터 카카오 실시간 조회로 채운다(저장 안 함, 내장 목록과 같은 장소 ID는 뺀다). `scripts/build_restareas.py data/restarea/restarea.csv`로 다시 만든다
 - 휴양림: 산림청 휴양시설 점 자료(TB_FGDI_FS_HS, 휴양림 160·수목원 51·시험림 1, EPSG:5179)를 위경도로 바꾼 내장 목록 `app/static/forests.json`(`scripts/build_forests.py <zip>`). 팝업에 국립·공립·사립 구분, 주소, 전화. 줌 8부터
 - 하나로마트: 카카오 키워드 '하나로마트'(이름에 '하나로'가 있는 곳만), 반경 20km까지, 줌 11부터
 

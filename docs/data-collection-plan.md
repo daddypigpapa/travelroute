@@ -30,7 +30,7 @@
 | **하나로마트** | 같은 상가정보에서 상호에 '하나로마트'·'하나로클럽' | 약 2천 | 분기 | 농협 공식 목록이 있으면 대조 |
 | **숙박** | 행정안전부 **지방행정 인허가 데이터**(LOCALDATA) 숙박업 + 관광숙박업 전체 파일 | 숙박업 약 6만(영업 중만) | 월 | 좌표가 EPSG:5174(보정 없는 베셀 중부원점 TM). 변환 필요. '영업/정상'만 남김 |
 | **주유소** | 오피넷 주유소 목록(UNI_ID·상호·상표·좌표 KATEC). 보조로 LOCALDATA '석유판매업'(주유소) | 약 1.1만 | 월 | 가격은 2절 |
-| **휴게소** | 지금: 카카오 실시간 + 도로공사 목록(장소 ID로 맞춤). 내장하려면 도로공사 오픈 API(data.ex.co.kr) 좌표 | 215 | 연 | OSM은 41/215만 맞아 부적합 |
+| **휴게소** | 도로공사 위치 API(data.ex.co.kr `locationinfo/locationinfoRest`, 키 `koreaex_open_key`, 브라우저 User-Agent 필요) 203곳 → 목록 215곳 중 172곳 내장. 나머지 43곳은 카카오 실시간 | 215 | 연 | OSM은 41/215만 맞아 부적합 |
 
 받기 전에 할 일은 다음과 같습니다(각 항목마다 승인을 따로 받습니다).
 - **파일 확인:** 각 파일의 정확한 이름·크기·항목을 확인합니다.
@@ -62,7 +62,7 @@
 | `scripts/build_lodging.py` | LOCALDATA 숙박업·관광숙박업 CSV | `app/static/lodging.bin` | 월 |
 | `scripts/build_stations.py` | 오피넷 목록(격자 반경 검색 1회) | `app/static/stations.json` | 월 |
 | `scripts/update_prices.py` (B안일 때) | 오피넷 | `app/static/prices.json` | 매일 새벽 |
-| `scripts/build_restareas.py` | 도로공사 휴게소 현황 CSV(+ 카카오 장소 ID) | `restareas.json`(좌표 없음) | 연 |
+| `scripts/build_restareas.py` | 도로공사 휴게소 현황 CSV + 도로공사 위치 API(+ 카카오 장소 ID·URL) | `restareas.json`(도로공사 좌표) | 연 |
 
 - **내장 방식:** 점 수가 많은 편의점(5만)·숙박(6만)은 등산로처럼 이진 파일로 만듭니다. 화면에는 보이는 범위만 그립니다.
 - **보이기 시작하는 줌:** 지금 규칙을 그대로 씁니다.
