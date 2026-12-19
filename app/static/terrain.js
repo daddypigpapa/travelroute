@@ -154,7 +154,7 @@ layout(location=0) in vec2 aP; out vec2 vN;
 void main() { vN = aP; gl_Position = vec4(aP, 0.0, 1.0); }`;
 const FS_SKY = `#version 300 es
 precision highp float;
-uniform vec3 uF, uR, uU, uZen, uHor, uSun, uSunC, uCCol; uniform vec2 uTan, uOff; uniform float uTw, uCloud, uNight;
+uniform vec3 uF, uR, uU, uZen, uHor, uSun, uSunC, uCCol, uFogC; uniform vec2 uTan, uOff; uniform float uTw, uCloud, uNight, uZf;
 in vec2 vN; out vec4 o;
 float hash(vec2 p) { p = fract(p * vec2(123.34, 456.21)); p += dot(p, p + 45.32); return fract(p.x * p.y); }
 float noise(vec2 p) { vec2 i = floor(p), f = fract(p); f = f * f * (3.0 - 2.0 * f);
@@ -182,6 +182,8 @@ void main() {
     vec3 cc = uCCol * (0.82 + 0.3 * n);
     c = mix(c, cc, cov * 0.95);
   }
+  // 아래쪽은 땅의 안개색에서 시작해 위로 하늘색이 된다: 먼 땅(완전히 안개 낀 곳, 시선 높이 uZf)과 하늘 사이에 경계가 보이지 않게
+  c = mix(uFogC, c, smoothstep(uZf, uZf + 0.045, d.z));
   o = vec4(c, 1.0);
 }`;
 const VS_SMOKE = `#version 300 es
@@ -348,7 +350,7 @@ function setup(gl) {
   gl.bindVertexArray(sky.vao); gl.bindBuffer(gl.ARRAY_BUFFER, sky.buf);
   gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, 3, -1, -1, 3]), gl.STATIC_DRAW);   // 화면을 덮는 삼각형 하나
   gl.enableVertexAttribArray(0); gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 0, 0);
-  Object.assign(sky, U(sky.prog, 'uF', 'uR', 'uU', 'uTan', 'uZen', 'uHor', 'uSun', 'uSunC', 'uTw', 'uCloud', 'uCCol', 'uNight', 'uOff'));
+  Object.assign(sky, U(sky.prog, 'uF', 'uR', 'uU', 'uTan', 'uZen', 'uHor', 'uSun', 'uSunC', 'uTw', 'uCloud', 'uCCol', 'uNight', 'uOff', 'uFogC', 'uZf'));
   const smoke = {prog: compile(gl, VS_SMOKE, FS_SMOKE), vao: gl.createVertexArray(), buf: gl.createBuffer()};
   gl.bindVertexArray(smoke.vao); attrs(smoke.buf, [3, 2], 5);
   Object.assign(smoke, U(smoke.prog, 'uMVP', 'uEye', 'uPull'));
@@ -525,6 +527,8 @@ function drawSky() {
   gl.uniform3f(k.uZen, ...sk.zen); gl.uniform3f(k.uHor, ...sk.hor); gl.uniform3f(k.uSun, ...sk.sun);
   gl.uniform3f(k.uSunC, 1.0, 0.93, 0.78); gl.uniform1f(k.uTw, sk.tw); gl.uniform1f(k.uCloud, sk.cloud);
   gl.uniform3f(k.uCCol, ...sk.ccol); gl.uniform1f(k.uNight, sk.stars);
+  // 안개가 다 낀 거리(FOG[1] × 카메라 거리)의 땅이 보이는 시선 높이(음수: 눈 아래). 하늘은 거기서 안개색으로 시작한다
+  gl.uniform3f(k.uFogC, ...sk.fog); gl.uniform1f(k.uZf, -(b.e[2] - b.gz) / Math.hypot(FOG[1] * S.cam.dist, b.e[2] - b.gz));
   gl.uniform2f(k.uOff, ((S.cam.x + b.e[0]) / 9000) % 1000, ((S.cam.y + b.e[1]) / 9000) % 1000);   // 구름은 눈과 함께 옮겨 간다
   gl.drawArrays(gl.TRIANGLES, 0, 3);
   gl.enable(gl.DEPTH_TEST); gl.depthMask(true);
