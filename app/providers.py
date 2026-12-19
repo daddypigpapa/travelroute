@@ -102,6 +102,31 @@ def places(pt, radius_m, category, query=""):
             for d in r.json()["documents"]]
 
 
+def places_rect(rect, category="", query="", pages=3):
+    """카카오 로컬: 사각형(rect = 서경, 남위, 동경, 북위) 안 장소. 한 쪽 15개씩 최대 pages쪽(카카오 상한 45개)."""
+    url = "https://dapi.kakao.com/v2/local/search/" + ("keyword.json" if query else "category.json")
+    out, seen = [], set()
+    for page in range(1, pages + 1):
+        params = {"rect": ",".join(f"{v:.6f}" for v in rect), "size": 15, "page": page}
+        if query:
+            params["query"] = query
+        if category:
+            params["category_group_code"] = category
+        r = httpx.get(url, params=params, headers=_kakao_headers(), timeout=10, verify=_VERIFY)
+        r.raise_for_status()
+        j = r.json()
+        for d in j["documents"]:
+            if d["id"] in seen:
+                continue
+            seen.add(d["id"])
+            out.append({"id": d["id"], "name": d["place_name"], "category": d["category_name"],
+                        "address": d["road_address_name"] or d["address_name"], "phone": d.get("phone", ""),
+                        "lng": float(d["x"]), "lat": float(d["y"]), "url": d["place_url"]})
+        if j["meta"]["is_end"]:
+            break
+    return out
+
+
 def gas_stations(pt, radius_m, fuel_code):
     """오피넷 반경 내 주유소(최대 5km). fuel_code: B027 휘발유, D047 경유, K015 LPG."""
     x, y = to_katec(*pt)

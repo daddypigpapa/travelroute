@@ -323,6 +323,9 @@ const HW_ZOOM = 10, HW_ORIGIN = [14.2e6, 4.3e6];   // 띠 좌표는 이 점 기�
 const HW_FILL = hex('#e892a2'), HW_CASE = hex('#c8385a');   // 바탕 지도의 고속도로 색(basemap.py)
 const HW_PULL = 0.004;
 let HIGHWAYS = null, HW_ON = true;
+// 시설 점(주유소·편의점·하나로마트 토글): [{lat, lng, color, html}]. 후보 점과 같이 그리고 누르면 팝업
+let POIS = [];
+export function setPois(list) { POIS = list || []; if (S) render(); }
 // 등고선(토글): 줌별 간격. 계곡선(굵게)은 5줄마다, 500m 간격이면 2줄마다(1000m)
 let CONTOURS = false;
 const contourStep = z => z <= 9 ? 500 : z <= 11 ? 200 : z === 12 ? 100 : z === 13 ? 50 : 20;
@@ -578,6 +581,7 @@ function buildRoute(plan) {
 
 function pointsNow() {   // 후보와 커서를 카메라 기준 좌표로 (매 프레임, 수십 개)
   const list = S.markers.map(mk => ({mk, ll: [mk.lng, mk.lat], col: [...hex(mk.color), 1], edge: [1, 1, 1, PT_PX]}));
+  for (const mk of POIS) list.push({mk, ll: [mk.lng, mk.lat], col: [...hex(mk.color), 1], edge: [1, 1, 1, PT_PX * 0.75]});
   if (S.cursor) list.push({ll: S.cursor, col: [1, 1, 1, 1], edge: [0.07, 0.07, 0.07, PT_PX]});
   const dpr = window.devicePixelRatio || 1;
   for (const q of list) {

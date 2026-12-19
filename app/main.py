@@ -244,6 +244,38 @@ def _peaks_near(lat, lng, r, n):
     return labels.peaks_near(lat, lng, r, n, ofm_pbf)
 
 
+# 시설 토글(주유소·편의점·하나로마트): 화면 중심과 반경(km) 안. 같은 칸·반경은 5분 동안 서버가 보관한다
+POI_KINDS = {"gas": "주유소", "cvs": "편의점", "hanaro": "하나로마트"}
+_poi_cache, _poi_lock = {}, threading.Lock()
+
+
+@app.get("/api/poi")
+def api_poi(kind: str, lat: float, lng: float, r: float = 3, fuel: str = "B027"):
+    if kind not in POI_KINDS:
+        raise HTTPException(400, "알 수 없는 시설")
+    r = max(0.2, min(r, 20.0))
+    g = 0.01 if r >= 2 else 0.002   # 묻는 중심을 격자에 맞춰 캐시가 맞게
+    lat, lng = round(lat / g) * g, round(lng / g) * g
+    key = (kind, round(lat, 4), round(lng, 4), round(r, 1), fuel)
+    with _poi_lock:
+        hit = _poi_cache.get(key)
+        if hit and time.time() - hit[0] < 300:
+            return hit[1]
+    if kind == "gas":   # 오피넷은 반경 5km까지
+        items = [{**o, "id": o["id"]} for o in providers.gas_stations((lng, lat), int(min(r, 5) * 1000), fuel)]
+    else:
+        dy, dx = r / 111.0, r / (111.0 * math.cos(math.radians(lat)))
+        rect = (lng - dx, lat - dy, lng + dx, lat + dy)
+        items = providers.places_rect(rect, category="CS2") if kind == "cvs" else \
+            [p for p in providers.places_rect(rect, query="하나로마트") if "하나로" in p["name"]]
+    out = {"kind": kind, "lat": lat, "lng": lng, "r": r, "items": items}
+    with _poi_lock:
+        if len(_poi_cache) > 500:
+            _poi_cache.clear()
+        _poi_cache[key] = (time.time(), out)
+    return out
+
+
 @app.get("/api/weather")
 def api_weather(lat: float, lng: float):
     """화면 중심의 강수형태(가까운 예보 지점이 속한 육상광역 구역의 단기 육상예보)."""
