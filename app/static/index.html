@@ -39,6 +39,7 @@
   #ctl button, #ctl select { width: auto; margin: 0; padding: 4px 10px; }
   #hw[aria-pressed="true"] { background: #fce7ec; border-color: #c8385a; color: #9f1239; }
   #ring[aria-pressed="true"] { background: #fee2e2; border-color: #dc2626; color: #b91c1c; }
+  #cont[aria-pressed="true"] { background: #f5ebe0; border-color: #8a5a32; color: #6b3f1d; }
   #wx[aria-pressed="true"], #wind[aria-pressed="true"] { background: #e0f2fe; border-color: #0284c7; color: #075985; }
   #profile { height: 120px; border-top: 1px solid #ddd; box-sizing: border-box; }
   fieldset { border: 1px solid #ddd; border-radius: 6px; margin: 0 0 10px; padding: 8px; }
@@ -138,7 +139,7 @@
 <div id="main">
   <div id="wrap"><div id="map"></div><div id="map3d"></div>
     <div id="topl"><button type="button" id="openTrip" aria-haspopup="dialog">목적지</button><button type="button" id="showOut" hidden>결과</button></div>
-    <div id="ctl"><button id="hw" aria-pressed="true" title="3D에서 고속도로를 따로 또렷하게 (줌 10 이상)">고속도로</button><button id="ring" aria-pressed="false" title="시험용: 산 표시 반경 원 (줌 10 이상)">◎ 반경</button><button id="wx" aria-pressed="false" title="화면 중심의 강수형태(기상청 단기 육상예보, 육상광역 구역)">날씨</button><button id="wind" aria-pressed="false" title="화면 중심의 바람(기상청 초단기실황). 연기 길이가 풍속">풍량</button><button id="to3d">3D</button>
+    <div id="ctl"><button id="hw" aria-pressed="true" title="3D에서 고속도로를 따로 또렷하게 (줌 10 이상)">고속도로</button><button id="ring" aria-pressed="false" title="시험용: 산 표시 반경 원 (줌 10 이상)">◎ 반경</button><button id="cont" aria-pressed="false" title="3D 등고선 (줌 12: 100m 간격, 500m마다 굵게. 줌에 따라 200·50·20m)">등고선</button><button id="wx" aria-pressed="false" title="화면 중심의 강수형태(기상청 단기 육상예보, 육상광역 구역)">날씨</button><button id="wind" aria-pressed="false" title="화면 중심의 바람(기상청 초단기실황). 연기 길이가 풍속">풍량</button><button id="to3d">3D</button>
       <select id="exag" title="고도 과장"><option>1.0</option><option selected>1.5</option><option>2.0</option></select></div>
     <div id="zs"><span class="num" id="zsZoom"></span><span><div class="bar" id="zsBar"></div><span class="num" id="zsLen"></span></span></div></div>
   <div id="profile"></div>
@@ -265,7 +266,7 @@ const app3d = window.app3d = {m3d: null, on: false,
     app3d.m3d ??= await import(ENGINE_3D);
     app3d.on = true; $('map3d').style.display = 'block'; $('to3d').textContent = '2D';
     const c = map.getCenter(), plan = o.center ? null : lastPlan;
-    app3d.m3d.setRadiusCircle?.(ringOn); app3d.m3d.setHighways?.(hwOn); drawRing2d();
+    app3d.m3d.setRadiusCircle?.(ringOn); app3d.m3d.setHighways?.(hwOn); app3d.m3d.setContours?.(contOn); drawRing2d();
     await app3d.m3d.enter({container: $('map3d'), center: o.center || [c.lat, c.lng], zoom: o.zoom ?? map.getZoom(),
       plan, markers: planMarkers(plan), exaggeration: Number($('exag').value)});
     windShow();
@@ -296,7 +297,8 @@ function viewNow() {
 // 그 뒤로 한 단계마다 반(19 → 약 78m), 10 미만은 없음
 const radiusKm = z => z < 10 ? 0 : 40 / 2 ** [10.9, 11.9, 12.8, 13.8, 14.8, 15.8, 16.8, 17.8, 18.8].filter(t => z >= t).length;
 const kmText = R => R >= 1 ? `${+R.toFixed(2)}km` : `${Math.round(R * 1000)}m`;
-let ringOn = false, hwOn = true;
+let ringOn = false, hwOn = true, contOn = false;
+$('cont').onclick = () => { contOn = !contOn; $('cont').setAttribute('aria-pressed', String(contOn)); app3d.m3d?.setContours?.(contOn); };
 $('hw').onclick = () => { hwOn = !hwOn; $('hw').setAttribute('aria-pressed', String(hwOn)); app3d.m3d?.setHighways?.(hwOn); };
 const ring2d = L.circle([0, 0], {radius: 1, color: '#dc2626', weight: 2, dashArray: '8 5', fill: false, interactive: false});
 function drawRing2d() {

@@ -73,6 +73,7 @@ float farK(vec2 p) {
 const FS = `#version 300 es
 precision highp float; precision highp sampler2DArray;
 uniform sampler2DArray uElev, uBase; uniform float uZ; uniform vec2 uFog;
+uniform vec2 uCont;   // 등고선: 간격(m, 0이면 끔), 계곡선은 몇 줄마다
 in vec3 vUV; in vec2 vT; in float vSize; in vec2 vP; in float vD; flat in vec4 vElev; out vec4 o;
 ${FAR}
 float H(vec2 ue) {   // 고도 타일 안 위치. RG8 두 바이트를 따로 선형 보간해도 합친 값의 보간과 같다
@@ -92,6 +93,17 @@ void main() {
   float mag = 1.0 / max(max(fwidth(vUV.x), fwidth(vUV.y)) * float(textureSize(uBase, 0).x), 1e-6);
   float warm = clamp((c.r - max(c.g, c.b)) * 6.0, 0.0, 1.0);
   c = mix(c, vec3(0.949, 0.937, 0.914), max(smoothstep(3.0, 10.0, mag) * 0.85, farK(vP)) * warm);
+  // 등고선: 실제 고도(과장 전, m)가 간격의 배수에 걸리는 곳. 화면에서 선까지 거리(화소)로 칠해 굵기가 늘 같고,
+  // 선이 화면에서 약 4화소보다 촘촘해지면(멀리·가파른 곳) 옅어지며 사라진다. 바다(0m)는 긋지 않는다
+  if (uCont.x > 0.0) {
+    float h = H(ue);
+    if (h > 0.5) {
+      float v = h / uCont.x, w = max(fwidth(v), 1e-5), f = abs(fract(v + 0.5) - 0.5) / w;
+      bool idx = mod(floor(v + 0.5), uCont.y) < 0.5;
+      float line = 1.0 - smoothstep(idx ? 0.9 : 0.45, idx ? 1.7 : 1.2, f);
+      c = mix(c, vec3(0.50, 0.32, 0.18), line * (1.0 - smoothstep(0.15, 0.3, w)) * (idx ? 0.7 : 0.45));
+    }
+  }
   // 대기 원근(안개): 눈에서 uFog.x부터 uFog.y까지 하늘색으로. 낮게 기울이면 지평선 쪽 땅이 하늘로 사라진다
   o = vec4(mix(c * (0.45 + 0.75 * l), vec3(0.84, 0.90, 0.93), smoothstep(uFog.x, uFog.y, vD)), 1.0);
 }`;
@@ -298,7 +310,7 @@ function setup(gl) {
   gl.bindVertexArray(null);
   return {prog, vao, meshes, inst, route, hw, pts, smoke, uMVP: gl.getUniformLocation(prog, 'uMVP'), uZ: gl.getUniformLocation(prog, 'uZ'),
     uCells: gl.getUniformLocation(prog, 'uCells'), uCut: gl.getUniformLocation(prog, 'uCut'), uCutK: gl.getUniformLocation(prog, 'uCutK'),
-    uEye: gl.getUniformLocation(prog, 'uEye'), uFog: gl.getUniformLocation(prog, 'uFog')};
+    uEye: gl.getUniformLocation(prog, 'uEye'), uFog: gl.getUniformLocation(prog, 'uFog'), uCont: gl.getUniformLocation(prog, 'uCont')};
 }
 
 // --- 경로·후보 ---
@@ -311,6 +323,10 @@ const HW_ZOOM = 10, HW_ORIGIN = [14.2e6, 4.3e6];   // 띠 좌표는 이 점 기�
 const HW_FILL = hex('#e892a2'), HW_CASE = hex('#c8385a');   // 바탕 지도의 고속도로 색(basemap.py)
 const HW_PULL = 0.004;
 let HIGHWAYS = null, HW_ON = true;
+// 등고선(토글): 줌별 간격. 계곡선(굵게)은 5줄마다, 500m 간격이면 2줄마다(1000m)
+let CONTOURS = false;
+const contourStep = z => z <= 9 ? 500 : z <= 11 ? 200 : z === 12 ? 100 : z === 13 ? 50 : 20;
+export function setContours(on) { CONTOURS = !!on; if (S) render(); }
 export function setHighways(on) { HW_ON = !!on; if (S) render(); }
 function loadHighways() {
   HIGHWAYS ??= fetch('/static/highways.bin?v=4').then(r => r.arrayBuffer()).then(buf => {
@@ -954,6 +970,7 @@ function draw(now) {
   gl.uniform4f(g.uCut, ...cut); gl.uniform1f(g.uCutK, S.cutK);
   gl.uniform3f(g.uEye, ...S.basis.e);
   gl.uniform2f(g.uFog, FOG[0] * S.cam.dist, FOG[1] * S.cam.dist);
+  gl.uniform2f(g.uCont, CONTOURS ? contourStep(Math.round(zoomNow())) : 0, contourStep(Math.round(zoomNow())) >= 500 ? 2 : 5);
   gl.bindBuffer(gl.ARRAY_BUFFER, g.inst);
   gl.bufferData(gl.ARRAY_BUFFER, inst, gl.DYNAMIC_DRAW);
   if (out.length) gl.drawElementsInstanced(gl.TRIANGLES, mesh.count, gl.UNSIGNED_SHORT, 0, out.length);
