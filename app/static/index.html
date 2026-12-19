@@ -40,6 +40,7 @@
   #hw[aria-pressed="true"] { background: #fce7ec; border-color: #c8385a; color: #9f1239; }
   #ring[aria-pressed="true"] { background: #fee2e2; border-color: #dc2626; color: #b91c1c; }
   .poi[aria-pressed="true"] { background: #f1f5f9; border-color: var(--c); color: var(--c); box-shadow: inset 0 -3px 0 var(--c); }
+  #trail[aria-pressed="true"] { background: #fff1e6; border-color: #9a3412; color: #9a3412; }
   #cont[aria-pressed="true"] { background: #f5ebe0; border-color: #8a5a32; color: #6b3f1d; }
   #wx[aria-pressed="true"], #wind[aria-pressed="true"] { background: #e0f2fe; border-color: #0284c7; color: #075985; }
   #profile { height: 120px; border-top: 1px solid #ddd; box-sizing: border-box; }
@@ -140,7 +141,7 @@
 <div id="main">
   <div id="wrap"><div id="map"></div><div id="map3d"></div>
     <div id="topl"><button type="button" id="openTrip" aria-haspopup="dialog">목적지</button><button type="button" id="showOut" hidden>결과</button></div>
-    <div id="ctl"><button id="hw" aria-pressed="true" title="3D에서 고속도로를 따로 또렷하게 (줌 10 이상)">고속도로</button><button id="ring" aria-pressed="false" title="시험용: 산 표시 반경 원 (줌 10 이상)">◎ 반경</button><button class="poi" id="poi-gas" style="--c:#dc2626" aria-pressed="false" title="주유소(오피넷, 줌 12부터, 반경 5km까지)">주유소</button><button class="poi" id="poi-cvs" style="--c:#16a34a" aria-pressed="false" title="편의점(카카오, 줌 14부터)">편의점</button><button class="poi" id="poi-hanaro" style="--c:#b45309" aria-pressed="false" title="하나로마트(카카오, 줌 11부터)">하나로</button><button class="poi" id="poi-stay" style="--c:#7c3aed" aria-pressed="false" title="숙박(카카오 숙박 분류: 호텔·콘도·펜션·모텔 등, 줌 13부터)">숙박</button><button class="poi" id="poi-rest" style="--c:#0369a1" aria-pressed="false" title="고속도로 휴게소(한국도로공사 215곳, 줌 8부터)">휴게소</button><button class="poi" id="poi-forest" style="--c:#0f766e" aria-pressed="false" title="자연휴양림·수목원(산림청 212곳, 줌 8부터)">휴양림</button><button id="cont" aria-pressed="false" title="3D 등고선 (줌 12: 100m 간격, 500m마다 굵게. 줌에 따라 200·50·20m)">등고선</button><button id="wx" aria-pressed="false" title="화면 중심의 강수형태(기상청 단기 육상예보, 육상광역 구역)">날씨</button><button id="wind" aria-pressed="false" title="화면 중심의 바람(기상청 초단기실황). 연기 길이가 풍속">풍량</button><button id="to3d">3D</button>
+    <div id="ctl"><button id="hw" aria-pressed="true" title="3D에서 고속도로를 따로 또렷하게 (줌 10 이상)">고속도로</button><button id="ring" aria-pressed="false" title="시험용: 산 표시 반경 원 (줌 10 이상)">◎ 반경</button><button class="poi" id="poi-gas" style="--c:#dc2626" aria-pressed="false" title="주유소(오피넷, 줌 12부터, 반경 5km까지)">주유소</button><button class="poi" id="poi-cvs" style="--c:#16a34a" aria-pressed="false" title="편의점(카카오, 줌 14부터)">편의점</button><button class="poi" id="poi-hanaro" style="--c:#b45309" aria-pressed="false" title="하나로마트(카카오, 줌 11부터)">하나로</button><button class="poi" id="poi-stay" style="--c:#7c3aed" aria-pressed="false" title="숙박(카카오 숙박 분류: 호텔·콘도·펜션·모텔 등, 줌 13부터)">숙박</button><button class="poi" id="poi-rest" style="--c:#0369a1" aria-pressed="false" title="고속도로 휴게소(한국도로공사 215곳, 줌 8부터)">휴게소</button><button class="poi" id="poi-forest" style="--c:#0f766e" aria-pressed="false" title="자연휴양림·수목원(산림청 212곳, 줌 8부터)">휴양림</button><button id="trail" aria-pressed="false" title="등산로(산림청 전국 등산로, 줌 11부터. 국립공원 관리 산은 빠져 있을 수 있음)">등산로</button><button id="cont" aria-pressed="false" title="3D 등고선 (줌 12: 100m 간격, 500m마다 굵게. 줌에 따라 200·50·20m)">등고선</button><button id="wx" aria-pressed="false" title="화면 중심의 강수형태(기상청 단기 육상예보, 육상광역 구역)">날씨</button><button id="wind" aria-pressed="false" title="화면 중심의 바람(기상청 초단기실황). 연기 길이가 풍속">풍량</button><button id="to3d">3D</button>
       <select id="exag" title="고도 과장"><option>1.0</option><option selected>1.5</option><option>2.0</option></select></div>
     <div id="zs"><span class="num" id="zsZoom"></span><span><div class="bar" id="zsBar"></div><span class="num" id="zsLen"></span></span></div></div>
   <div id="profile"></div>
@@ -267,17 +268,17 @@ const app3d = window.app3d = {m3d: null, on: false,
     app3d.m3d ??= await import(ENGINE_3D);
     app3d.on = true; $('map3d').style.display = 'block'; $('to3d').textContent = '2D';
     const c = map.getCenter(), plan = o.center ? null : lastPlan;
-    app3d.m3d.setRadiusCircle?.(ringOn); app3d.m3d.setHighways?.(hwOn); app3d.m3d.setContours?.(contOn); drawRing2d();
+    app3d.m3d.setRadiusCircle?.(ringOn); app3d.m3d.setHighways?.(hwOn); app3d.m3d.setContours?.(contOn); app3d.m3d.setTrails?.(trailOn); drawRing2d();
     await app3d.m3d.enter({container: $('map3d'), center: o.center || [c.lat, c.lng], zoom: o.zoom ?? map.getZoom(),
       plan, markers: planMarkers(plan), exaggeration: Number($('exag').value)});
-    windShow(); poiDraw();
+    windShow(); poiDraw(); trailDraw();
   },
   exit() {
     if (!app3d.on) return null;
     const v = app3d.m3d.exit();
     app3d.on = false; $('map3d').style.display = 'none'; $('to3d').textContent = '3D';
     if (v) map.setView(v.center, v.zoom, {animate: false});   // 2D·3D 모두 줌은 정수라 그대로 넘어간다
-    drawRing2d(); windShow(); poiDraw();
+    drawRing2d(); windShow(); poiDraw(); trailDraw();
     return v;
   }};
 // 우하단 줌·축척: 2D는 지도 이벤트로, 3D는 켜져 있는 동안 프레임마다 값이 바뀌었을 때만 고친다.
@@ -416,6 +417,45 @@ for (const k of Object.keys(POI)) $('poi-' + k).onclick = () => {
   if (st.on) poiRefresh(k, true); else { st.items = []; st.at = null; poiDraw(); }
 };
 setInterval(() => { for (const k of Object.keys(POI)) poiRefresh(k); }, 1500);
+
+// 등산로 토글: 3D는 엔진이(setTrails), 2D는 trails.bin(웹 메르카토르 m)을 직접 읽어 화면 안 선만 그린다(줌 11부터)
+let trailOn = false, TRAILS2D = null;
+const trailLayer = L.layerGroup().addTo(map), trailCanvas = L.canvas({padding: 0.3});
+function trails2d() {
+  TRAILS2D ??= fetch('/static/trails.bin?v=1').then(r => r.arrayBuffer()).then(buf => {
+    const dv = new DataView(buf), Ln = dv.getUint32(0, true), P = dv.getUint32(4, true), o = 8 + Ln + (-Ln & 3);
+    const counts = new Uint32Array(buf.slice(o, o + Ln * 4)), xyz = new Int32Array(buf.slice(o + Ln * 4, o + Ln * 4 + P * 12));
+    const R = 6378137, lines = [];
+    for (let i = 0, k = 0; i < Ln; k += counts[i] * 3, i++) {
+      const ll = [];
+      let s = 90, w = 180, n = -90, e = -180;
+      for (let j = 0; j < counts[i]; j++) {
+        const x = xyz[k + j * 3], y = xyz[k + j * 3 + 1];
+        const lat = (2 * Math.atan(Math.exp(y / R)) - Math.PI / 2) * 180 / Math.PI, lng = x / R * 180 / Math.PI;
+        ll.push([lat, lng]); s = Math.min(s, lat); n = Math.max(n, lat); w = Math.min(w, lng); e = Math.max(e, lng);
+      }
+      lines.push({ll, s, w, n, e});
+    }
+    return lines;
+  });
+  return TRAILS2D;
+}
+async function trailDraw() {
+  trailLayer.clearLayers();
+  if (!trailOn || app3d.on || map.getZoom() < 11) return;
+  const lines = await trails2d(), b = map.getBounds().pad(0.3);
+  if (!trailOn || app3d.on) return;
+  trailLayer.clearLayers();
+  for (const l of lines) {
+    if (l.n < b.getSouth() || l.s > b.getNorth() || l.e < b.getWest() || l.w > b.getEast()) continue;
+    L.polyline(l.ll, {renderer: trailCanvas, color: '#9a3412', weight: 2, opacity: 0.85, interactive: false}).addTo(trailLayer);
+  }
+}
+map.on('moveend', trailDraw);
+$('trail').onclick = () => {
+  trailOn = !trailOn; $('trail').setAttribute('aria-pressed', String(trailOn));
+  app3d.m3d?.setTrails?.(trailOn); trailDraw();
+};
 
 // 새로고침해도 화면 그대로: 2D는 중심·줌, 3D는 중심·거리·기울기·방위를 브라우저(localStorage)에 1초마다(바뀌었을 때만)
 // 그리고 페이지를 떠날 때 적어 두고, 열 때 되살린다
