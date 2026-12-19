@@ -457,7 +457,7 @@ async function trailUpdate() {
   const btn = $('trail'), base = btn.title.replace(/ · .*$/, '');
   const v = trailOn && poiView();
   if (!v || v.zoom < 11) {
-    if (trailSel) { trailSel = null; trailLayer.clearLayers(); app3d.m3d?.setTrails?.(null); }
+    trailSel = null; trailLayer.clearLayers(); app3d.m3d?.setTrails?.(null);   // 끄거나 줌이 모자라면 2D·3D 모두 늘 지운다
     btn.title = trailOn ? base + ' · 줌 11부터 보입니다' : base;
     return;
   }
