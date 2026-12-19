@@ -509,10 +509,13 @@ function skyState() {   // → S.sky: 하늘 셰이더·안개·지형 밝기에
   if (!w) { hor = SKY; cloud = 0.25; }   // 날씨를 받기 전: 예전 하늘색
   const sun = sunPos(lat, lng, w?.time ?? new Date()), altD = sun.alt * 180 / Math.PI;
   const night = Math.min(1, Math.max(0, (-altD - 2) / 10)), tw = Math.max(0, 1 - Math.abs(altD - 1) / 8);   // 어스름: 해 높이 -7~9°
-  // 밤이라도 하늘·지도는 어둡게 하지 않는다(날씨 색 그대로). 밤은 맑을 때 별만 띄운다
+  // 밤: 하늘만 밤색(맑으면 별). 지도(지형 밝기·안개색)는 낮 그대로 밝게 둔다. 하늘 지평선은 약간 밝은 남색이라 밝은 땅과 이어져도 어색하지 않게
   hor = mixv(hor, [0.93, 0.80, 0.70], tw * 0.35 * (1 - cloud));
+  const fog = hor;
+  const nZen = mixv([0.02, 0.04, 0.11], [0.08, 0.08, 0.10], cloud), nHor = mixv([0.22, 0.29, 0.42], [0.26, 0.27, 0.30], cloud);
+  zen = mixv(zen, nZen, night); hor = mixv(hor, nHor, night); ccol = mixv(ccol, [0.20, 0.21, 0.24], night);
   const sunV = [Math.sin(sun.az) * Math.cos(sun.alt), Math.cos(sun.az) * Math.cos(sun.alt), Math.sin(sun.alt)];   // 동=+x, 북=+y
-  S.sky = {zen, hor, cloud, ccol, lit, tw, night: key === 'DB01' || key === 'DB02' ? night : 0, sun: sunV, key, altD};
+  S.sky = {zen, hor, fog, cloud, ccol, lit, tw, night, stars: key === 'DB01' || key === 'DB02' ? night : 0, sun: sunV, key, altD};
 }
 function drawSky() {
   const {gl} = S, k = S.g.sky, b = S.basis, sk = S.sky, W = S.canvas.clientWidth, H = S.canvas.clientHeight, tn = Math.tan(FOV / 2);
@@ -521,7 +524,7 @@ function drawSky() {
   gl.uniform3f(k.uF, ...b.f); gl.uniform3f(k.uR, ...b.r); gl.uniform3f(k.uU, ...b.u); gl.uniform2f(k.uTan, tn * W / H, tn);
   gl.uniform3f(k.uZen, ...sk.zen); gl.uniform3f(k.uHor, ...sk.hor); gl.uniform3f(k.uSun, ...sk.sun);
   gl.uniform3f(k.uSunC, 1.0, 0.93, 0.78); gl.uniform1f(k.uTw, sk.tw); gl.uniform1f(k.uCloud, sk.cloud);
-  gl.uniform3f(k.uCCol, ...sk.ccol); gl.uniform1f(k.uNight, sk.night);
+  gl.uniform3f(k.uCCol, ...sk.ccol); gl.uniform1f(k.uNight, sk.stars);
   gl.uniform2f(k.uOff, ((S.cam.x + b.e[0]) / 9000) % 1000, ((S.cam.y + b.e[1]) / 9000) % 1000);   // 구름은 눈과 함께 옮겨 간다
   gl.drawArrays(gl.TRIANGLES, 0, 3);
   gl.enable(gl.DEPTH_TEST); gl.depthMask(true);
@@ -1110,7 +1113,7 @@ function draw(now) {
   gl.uniform4f(g.uCut, ...cut); gl.uniform1f(g.uCutK, S.cutK);
   gl.uniform3f(g.uEye, ...S.basis.e);
   gl.uniform2f(g.uFog, FOG[0] * S.cam.dist, FOG[1] * S.cam.dist);
-  gl.uniform3f(g.uFogC, ...S.sky.hor); gl.uniform1f(g.uLit, S.sky.lit);
+  gl.uniform3f(g.uFogC, ...S.sky.fog); gl.uniform1f(g.uLit, S.sky.lit);
   gl.uniform2f(g.uCont, CONTOURS ? contourStep(Math.round(zoomNow())) : 0, contourStep(Math.round(zoomNow())) >= 500 ? 2 : 5);
   gl.bindBuffer(gl.ARRAY_BUFFER, g.inst);
   gl.bufferData(gl.ARRAY_BUFFER, inst, gl.DYNAMIC_DRAW);
