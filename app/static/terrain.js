@@ -29,7 +29,7 @@ const H_UNKNOWN = [0, 2000];
 // 고도 타일은 브라우저가 1년 동안 캐시한다. 서버의 고도 값이 바뀌면 올려서 새로 받게 한다(2: 물가 첨탑 걸러냄)
 const DEM_V = 2;
 // 3D 바탕(서버가 벡터 타일로 그림)도 그리는 방식이 바뀌면 올린다
-const BASE_V = 6;
+const BASE_V = 7;
 const OSM_BASE = new URLSearchParams(location.search).get('base') === 'osm';   // 비교용: 글자 박힌 OSM 바탕
 const ZERO_LAYER = 0;   // 고도 텍스처의 0번 층은 쓰지 않고 0으로 둔다(고도 자료 없는 바다·나라 밖)                       // 아직 모르는 뿌리의 고도 범위(m). 자식은 부모 범위를 물려받는다
 

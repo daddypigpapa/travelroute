@@ -198,7 +198,8 @@ def test_road_levels_follow_national_network_steps():
     from app import basemap
     ex = lambda ref, **k: {"class": "motorway", "route_1_network": "KR:expressway", "route_1_ref": ref, **k}
     assert basemap.road_level(ex("1")) == 6 and basemap.road_level(ex("55")) == 6
-    assert basemap.road_level(ex("45")) == 8 and basemap.road_level(ex("100")) == 8
+    assert basemap.road_level(ex("45")) == 7 and basemap.road_level(ex("12")) == 7
+    assert basemap.road_level(ex("35")) == 8 and basemap.road_level(ex("100")) == 8
     assert basemap.road_level(ex("16")) is None and basemap.road_level(ex("151")) is None   # 울산선·서천공주선은 10부터 선 층에서
     assert basemap.road_level({"class": "motorway", "ref": "25", "name": "호남고속도로"}) == 6   # 노선 관계 없는 고속도로
     assert basemap.road_level({"class": "motorway", "ref": "25", "name": "서대전IC"}) is None     # 나들목 출구 번호
@@ -206,4 +207,4 @@ def test_road_levels_follow_national_network_steps():
     assert basemap.road_level(nat("4")) == 10 and basemap.road_level(nat("31")) is None
     assert basemap.road_level({"class": "trunk", "route_1_network": "KR:local", "route_1_ref": "7"}) is None   # 국지도 7
     levels = {lv for lv, _, _ in basemap._national()}
-    assert levels == {6, 8, 10}
+    assert levels == {6, 7, 8, 10}

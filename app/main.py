@@ -152,7 +152,7 @@ def tile(z: int, x: int, y: int):
 def base_tile(z: int, x: int, y: int):
     if not (0 <= z <= 19 and 0 <= x < 2 ** z and 0 <= y < 2 ** z):
         raise HTTPException(404, "타일 범위 밖")
-    p = _disk_cached(TILE_DIR / "base6" / str(z) / str(x) / f"{y}.png", lambda: fetch_base(z, x, y))
+    p = _disk_cached(TILE_DIR / "base7" / str(z) / str(x) / f"{y}.png", lambda: fetch_base(z, x, y))
     return FileResponse(p, media_type="image/png", headers={"Cache-Control": "public, max-age=604800"})
 
 
