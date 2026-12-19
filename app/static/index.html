@@ -44,6 +44,7 @@
   #cont[aria-pressed="true"] { background: #f5ebe0; border-color: #8a5a32; color: #6b3f1d; }
   #wx[aria-pressed="true"], #wind[aria-pressed="true"] { background: #e0f2fe; border-color: #0284c7; color: #075985; }
   #profile { height: 120px; border-top: 1px solid #ddd; box-sizing: border-box; }
+  #profile[hidden] { display: none; }   /* 경로가 없으면 숨겨 지도가 화면 아래 끝까지 */
   fieldset { border: 1px solid #ddd; border-radius: 6px; margin: 0 0 10px; padding: 8px; }
   legend { font-weight: 600; }
   label { display: flex; justify-content: space-between; gap: 8px; margin: 3px 0; }
@@ -144,7 +145,7 @@
     <div id="ctl"><button id="hw" aria-pressed="true" title="3D에서 고속도로를 따로 또렷하게 (줌 10 이상)">고속도로</button><button id="ring" aria-pressed="false" title="시험용: 산 표시 반경 원 (줌 10 이상)">◎ 반경</button><button class="poi" id="poi-gas" style="--c:#dc2626" aria-pressed="false" title="주유소(오피넷, 줌 12부터, 반경 5km까지)">주유소</button><button class="poi" id="poi-cvs" style="--c:#16a34a" aria-pressed="false" title="편의점(카카오, 줌 14부터)">편의점</button><button class="poi" id="poi-hanaro" style="--c:#b45309" aria-pressed="false" title="하나로마트(카카오, 줌 11부터)">하나로</button><button class="poi" id="poi-stay" style="--c:#7c3aed" aria-pressed="false" title="숙박(카카오 숙박 분류: 호텔·콘도·펜션·모텔 등, 줌 13부터)">숙박</button><button class="poi" id="poi-rest" style="--c:#0369a1" aria-pressed="false" title="고속도로 휴게소(한국도로공사 215곳, 줌 8부터)">휴게소</button><button class="poi" id="poi-forest" style="--c:#0f766e" aria-pressed="false" title="자연휴양림·수목원(산림청 212곳, 줌 8부터)">휴양림</button><button id="trail" aria-pressed="false" title="등산로: 화면 중심에 온 산 하나(산림청 자료, 줌 11부터. 국립공원 일부는 빠져 있음)">등산로</button><button id="cont" aria-pressed="false" title="3D 등고선 (줌 12: 100m 간격, 500m마다 굵게. 줌에 따라 200·50·20m)">등고선</button><button id="wx" aria-pressed="false" title="화면 중심의 강수형태(기상청 단기 육상예보, 육상광역 구역)">날씨</button><button id="wind" aria-pressed="false" title="화면 중심의 바람(기상청 초단기실황). 연기 길이가 풍속">풍량</button><button id="to3d">3D</button>
       <select id="exag" title="고도 과장"><option>1.0</option><option selected>1.5</option><option>2.0</option></select></div>
     <div id="zs"><span class="num" id="zsZoom"></span><span><div class="bar" id="zsBar"></div><span class="num" id="zsLen"></span></span></div></div>
-  <div id="profile"></div>
+  <div id="profile" hidden></div>
 </div>
 <script>
 // preferCanvas: 경로선(수천 점)·후보 마커를 SVG 대신 캔버스 한 장에 그려 이동·확대가 가볍다
@@ -246,6 +247,8 @@ window.markers2d = [];
 window.cursor2d = L.circleMarker([0, 0], {radius: 6, color: '#111', fillColor: '#fff', fillOpacity: 1, interactive: false});
 let graph = null;
 function showProfile(d) {
+  const has = !!d.profile?.dist_m?.length;   // 고도 그래프 칸은 경로의 고도가 있을 때만(없으면 지도가 아래 끝까지)
+  if ($('profile').hidden === has) { $('profile').hidden = !has; map.invalidateSize(); }
   const go = pf => { pf.render(d.profile ?? null); };
   if (graph) return graph.then(go);
   graph = import('/static/profile.js').then(pf => {
