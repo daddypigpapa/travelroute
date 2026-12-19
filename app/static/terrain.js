@@ -333,16 +333,12 @@ let CONTOURS = false;
 const contourStep = z => z <= 9 ? 500 : z <= 11 ? 200 : z === 12 ? 100 : z === 13 ? 50 : 20;
 export function setContours(on) { CONTOURS = !!on; if (S) render(); }
 export function setHighways(on) { HW_ON = !!on; if (S) render(); }
-// 등산로(토글, scripts/build_trails.py가 만든 trails.bin, 산림청 자료): 고속도로와 같은 방식으로 줌 11부터 가는 갈색 선
+// 등산로(토글, 산림청 자료): index.html이 화면 중심에 온 산 하나의 줄만 골라 {lines, xyz}(highways.bin과 같은 꼴)로 넘긴다.
+// 고속도로와 같은 띠로 줌 11부터 가는 갈색 선. 산이 바뀔 때마다 띠를 다시 만든다(산 하나 = 수백~수천 점)
 const TR_ZOOM = 11, TR_FILL = hex('#9a3412'), TR_CASE = [1, 1, 1];
-let TRAILS = null, TR_ON = false;
-export function setTrails(on) {
-  TR_ON = !!on;
-  if (!S) return;
-  if (TR_ON) { const g = S.g; loadTrails().then(d => { if (S?.g === g) { buildHighways(d, g.tr); render(); } }); }
-  render();
-}
-export function loadTrails() { TRAILS ??= loadLines('/static/trails.bin?v=1', '등산로'); return TRAILS; }
+let TR_DATA = null;
+export function setTrails(d) { TR_DATA = d || null; if (S) { buildTrails(); render(); } }
+function buildTrails() { const h = S.g.tr; h.n = 0; h.nGround = 0; if (TR_DATA?.lines.length) buildHighways(TR_DATA, h); }
 function loadHighways() { HIGHWAYS ??= loadLines('/static/highways.bin?v=4', '고속도로'); return HIGHWAYS; }
 function loadLines(url, what) {
   return fetch(url).then(r => r.arrayBuffer()).then(buf => {
@@ -387,7 +383,7 @@ function cutNow() {   // FAR의 uCut: 가장 바깥 띠(BANDS-1)의 포커스 �
 }
 function drawTrails() {
   const {gl, g, cam} = S, h = g.tr, r = g.route, z = zoomNow();
-  if (!TR_ON || !h.n || z < TR_ZOOM - 0.5) return;
+  if (!h.n || z < TR_ZOOM - 0.5) return;
   const dpr = window.devicePixelRatio || 1, w = Math.min(1.2 + (z - TR_ZOOM) * 0.4, 3) * dpr;   // 줌 11 1.2px → 15 2.8px
   gl.useProgram(r.prog); gl.bindVertexArray(h.vao);
   gl.uniformMatrix4fv(r.uMVP, false, S.mvp);
@@ -1486,7 +1482,7 @@ export async function enter({container, center, zoom, plan = null, markers = [],
   for (let y = y0; y <= y1; y++) for (let x = x0; x <= x1; x++) S.roots.push(tile(ROOT_Z, x, y, null));
   buildRoute(plan);
   loadHighways().then(d => { if (S?.g === p.g) { buildHighways(d); render(); } });
-  if (TR_ON) loadTrails().then(d => { if (S?.g === p.g) { buildHighways(d, p.g.tr); render(); } });
+  buildTrails();
   if (S.routeBox) {   // 경로가 있으면 경로 전체가 보이게 (map3d.js의 fitBounds와 같은 역할)
     const [x0, y0, x1, y1] = S.routeBox;
     Object.assign(S.cam, {x: (x0 + x1) / 2, y: (y0 + y1) / 2,
