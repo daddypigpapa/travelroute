@@ -132,6 +132,16 @@ void main() { gl_Position = uMVP * vec4(aPos, 1.0); gl_PointSize = aEdge.a; vCol
 const FS_PT = `#version 300 es
 precision mediump float; in vec4 vCol, vEdge; out vec4 o;
 void main() { float r = length(gl_PointCoord - 0.5) * 2.0; if (r > 1.0) discard; o = r > 0.62 ? vEdge : vCol; }`;
+// 바람 연기 띠: 정점은 카메라 기준 좌표(높이까지 GL 단위), aAS = (불투명도, 띠 옆 -1~1). 가장자리로 갈수록 옅게.
+// 지형 그물이 실제 높이보다 거칠어 띠가 묻히지 않게 눈 쪽으로 조금 당긴다(고속도로와 같은 방식)
+const VS_SMOKE = `#version 300 es
+precision highp float;
+layout(location=0) in vec3 aP; layout(location=1) in vec2 aAS;
+uniform mat4 uMVP; uniform vec3 uEye; uniform float uPull; out vec2 vAS;
+void main() { vAS = aAS; gl_Position = uMVP * vec4(uEye + (aP - uEye) * (1.0 - uPull), 1.0); }`;
+const FS_SMOKE = `#version 300 es
+precision mediump float; in vec2 vAS; out vec4 o;
+void main() { float e = 1.0 - vAS.y * vAS.y; o = vec4(0.98, 0.98, 0.99, vAS.x * e * e); }`;
 const ROUTE_RGB = [0x25 / 255, 0x63 / 255, 0xeb / 255], ROUTE_PX = 4, LIFT_M = 8, PT_PX = 13, PICK_PX = 12;
 const hex = h => [1, 3, 5].map(i => parseInt(h.slice(i, i + 2), 16) / 255);
 
@@ -282,8 +292,11 @@ function setup(gl) {
   const pts = {prog: compile(gl, VS_PT, FS_PT), vao: gl.createVertexArray(), buf: gl.createBuffer()};
   gl.bindVertexArray(pts.vao); attrs(pts.buf, [3, 4, 4], 11);
   Object.assign(pts, U(pts.prog, 'uMVP'));
+  const smoke = {prog: compile(gl, VS_SMOKE, FS_SMOKE), vao: gl.createVertexArray(), buf: gl.createBuffer()};
+  gl.bindVertexArray(smoke.vao); attrs(smoke.buf, [3, 2], 5);
+  Object.assign(smoke, U(smoke.prog, 'uMVP', 'uEye', 'uPull'));
   gl.bindVertexArray(null);
-  return {prog, vao, meshes, inst, route, hw, pts, uMVP: gl.getUniformLocation(prog, 'uMVP'), uZ: gl.getUniformLocation(prog, 'uZ'),
+  return {prog, vao, meshes, inst, route, hw, pts, smoke, uMVP: gl.getUniformLocation(prog, 'uMVP'), uZ: gl.getUniformLocation(prog, 'uZ'),
     uCells: gl.getUniformLocation(prog, 'uCells'), uCut: gl.getUniformLocation(prog, 'uCut'), uCutK: gl.getUniformLocation(prog, 'uCutK'),
     uEye: gl.getUniformLocation(prog, 'uEye'), uFog: gl.getUniformLocation(prog, 'uFog')};
 }
@@ -365,6 +378,164 @@ function drawHighways() {
   gl.uniform1f(r.uPull, 0); gl.uniform3f(r.uEye, 0, 0, 0); gl.uniform4f(r.uCut, 0, 0, 1, 0); gl.uniform1f(r.uCutK, 1);   // 경로 띠는 당기지도 지우지도 않는다
 }
 
+// --- 바람(A안: 지표 한 층) ---
+// 가상 영역: 파란 원(포커스, 화면 중심 뒤 R ~ 앞 2R)의 수평 지름 3R을 긴 지름으로, 이심률 0.5(짧은 반지름 = 긴 반지름 × 0.87)인
+// 타원. 그 안에서만 연기가 지형을 타고 흐른다. 바람장은 화면 중심 둘레 정사각 격자(256칸, 한 변 4.6R, 북쪽 위)에서
+// windworker.js가 계산하고(입력 바람 한 값 + 지형), 바람·포커스 반경이 바뀌거나 중심이 0.3R 넘게 옮겨지면 다시 계산한다.
+// 연기 길이 = 그 자리 풍속: 꼬리는 WIND_T초 동안 지나온 자리이고, 화면 중심 깊이에서 1 m/s가 40px이 되게 빠르기를 맞춘다
+let WIND = null, WIND_WORKER = null;
+// 줄기 수는 풍속에 반비례(줄기가 길수록 적게)해서 화면을 덮는 양을 비슷하게 둔다: 2.5 m/s 이하 WIND_PARTS개
+const WIND_N = 256, WIND_PARTS = 600, WIND_K = 20, WIND_T = 1.6, WIND_PX = 40, WIND_LIFT = 25, WIND_ECC = 0.5;
+export function setWind(w) {   // {vec(불어오는 쪽, 도), wsd(m/s)} 또는 null
+  WIND = w && w.vec != null && w.wsd != null ? w : null;
+  if (!S) return;
+  S.wind = WIND ? {field: null, want: null, busy: false, parts: null, last: 0, missing: 0} : null;
+  render();
+}
+function windArea() {   // 지금 카메라의 가상 타원(메르카토르): 중심, 긴 반지름 a(옆), 짧은 반지름 b(앞뒤), 앞 방향
+  const R = radiusKm(zoomNow());
+  if (!R) return null;
+  const lat = toLatLng(S.cam.x, S.cam.y)[0], m = 1000 / Math.cos(lat * Math.PI / 180);
+  const fx = Math.sin(S.cam.az), fy = Math.cos(S.cam.az), a = 1.5 * R * m;
+  return {R, m, a, b: a * Math.sqrt(1 - WIND_ECC ** 2), x: S.cam.x + 0.5 * R * m * fx, y: S.cam.y + 0.5 * R * m * fy, fx, fy};
+}
+const windQ = (A, x, y) => {   // 타원 안 정도(1 = 가장자리)
+  const dx = x - A.x, dy = y - A.y, f = dx * A.fx + dy * A.fy, s = dx * A.fy - dy * A.fx;
+  return Math.sqrt((s / A.a) ** 2 + (f / A.b) ** 2);
+};
+function windIdle() {   // 고도 타일이 다 올라온 뒤: 비어 있던 칸이 있었거나 다시 계산할 때가 되면 계산
+  const W = S.wind;
+  if (!W || W.busy) return;
+  const A = windArea();
+  if (!A) return;
+  const F = W.field, half = 2.3 * A.R * A.m;
+  const moved = !F || F.R !== A.R || Math.hypot(F.cx - S.cam.x, F.cy - S.cam.y) > 0.3 * A.R * A.m || F.wind !== WIND;
+  // 고도 타일이 덜 올라와 빈 칸이 많았으면 몇 번 더(바다는 고도 타일이 없어 늘 비므로 3번까지만)
+  if (!(moved || (F.missing > 0 && F.retry < 3)) || performance.now() - W.last < 1000) return;
+  W.busy = true; W.last = performance.now();
+  const n = WIND_N, dx = 2 * half / n, x0 = S.cam.x - half + dx / 2, y0 = S.cam.y - half + dx / 2;
+  const tiles = [...S.elev.values()].filter(t => t.state === 2 && t.h && t.layer !== ZERO_LAYER).filter(t => {
+    const sz = tileSize(t.z), w = -HALF + t.x * sz, nn = HALF - t.y * sz;
+    return w < x0 + 2 * half && w + sz > x0 && nn > y0 && nn - sz < y0 + 2 * half;
+  });
+  const h = new Float32Array(n * n);
+  let missing = 0;
+  for (let j = 0; j < n; j++) for (let i = 0; i < n; i++) {
+    const v = heightIn(tiles, x0 + i * dx, y0 + j * dx, dx / 2);
+    if (v == null) missing++;
+    h[j * n + i] = v ?? 0;
+  }
+  const to = (WIND.vec + 180) * Math.PI / 180, id = performance.now();
+  const job = {id, R: A.R, cx: S.cam.x, cy: S.cam.y, x0, y0, dx, n, h, wind: WIND, missing: missing > n * n * 0.02 ? missing : 0, retry: moved ? 0 : F.retry + 1};
+  WIND_WORKER ??= new Worker('/static/windworker.js');
+  const me = S;
+  WIND_WORKER.onmessage = e => {
+    if (S !== me || !S.wind) return;
+    S.wind.busy = false;
+    if (e.data.id !== id || job.wind !== WIND) return;
+    S.wind.field = {...job, u: e.data.u, v: e.data.v, ms: e.data.ms};
+    render();
+  };
+  WIND_WORKER.postMessage({id, n, dx, h, u0: Math.sin(to) * WIND.wsd, v0: Math.cos(to) * WIND.wsd});
+}
+function heightIn(tiles, x, y, minPix) {   // heightAt과 같되 미리 고른 타일만 보고, 없으면 null
+  let best = null;
+  for (const t of tiles) {
+    const size = tileSize(t.z), u = (x - (-HALF + t.x * size)) / size, v = (HALF - t.y * size - y) / size;
+    if (!(u >= 0 && u < 1 && v >= 0 && v < 1)) continue;
+    const ok = size / 256 >= minPix;
+    if (best && (best.ok ? !ok || t.z <= best.z : !ok && t.z >= best.z)) continue;
+    best = {t, u, v, ok, z: t.z};
+  }
+  if (!best) return null;
+  const {t, u, v} = best, fx = u * 256, fy = v * 256, i = Math.floor(fx), j = Math.floor(fy), a = fx - i, b = fy - j;
+  const H = (p, q) => t.h[q * N + p];
+  return ((H(i, j) * (1 - a) + H(i + 1, j) * a) * (1 - b) + (H(i, j + 1) * (1 - a) + H(i + 1, j + 1) * a) * b) * 0.1;
+}
+function windSample(F, x, y) {   // 격자 쌍선형: [u, v, 높이] 또는 격자 밖이면 null
+  const fi = (x - F.x0) / F.dx, fj = (y - F.y0) / F.dx, i = Math.floor(fi), j = Math.floor(fj);
+  if (i < 0 || j < 0 || i >= F.n - 1 || j >= F.n - 1) return null;
+  const a = fi - i, b = fj - j, k = j * F.n + i, n = F.n;
+  const L = A => (A[k] * (1 - a) + A[k + 1] * a) * (1 - b) + (A[k + n] * (1 - a) + A[k + n + 1] * a) * b;
+  return [L(F.u), L(F.v), L(F.h)];
+}
+function windSpawn(p, A, F) {
+  // 화면에서 고르게: 화면 점을 골라 땅으로 내리고 타원 안이면 쓴다. 땅에서 고르게 뿌리면 원근 때문에 가까운 쪽(화면을
+  // 넓게 차지하는 좁은 땅)은 드문드문하고 먼 쪽은 몰려 보인다
+  const Wd = S.canvas.clientWidth, Hd = S.canvas.clientHeight;
+  for (let tries = 0; tries < 12; tries++) {
+    const g = ground(S.basis, Math.random() * Wd, Math.random() * Hd);
+    if (!g) continue;
+    p.x = S.cam.x + g[0]; p.y = S.cam.y + g[1];
+    if (windQ(A, p.x, p.y) < 0.95 && windSample(F, p.x, p.y)) { p.age = 0; p.life = 3 + Math.random() * 4; p.n = 0; p.acc = 0; return; }
+  }
+  for (let tries = 0; tries < 8; tries++) {   // 화면에 타원이 거의 없으면 타원 안 고른 점
+    const r = Math.sqrt(Math.random()), t = Math.random() * 2 * Math.PI, s = r * Math.cos(t) * A.a, f = r * Math.sin(t) * A.b;
+    p.x = A.x + s * A.fy + f * A.fx; p.y = A.y - s * A.fx + f * A.fy;
+    if (windSample(F, p.x, p.y)) break;
+  }
+  p.age = 0; p.life = 3 + Math.random() * 4; p.n = 0; p.acc = 0;
+}
+function drawWind() {
+  const W = S.wind, F = W?.field;
+  if (!F) return;
+  const A = windArea();
+  if (!A) return;
+  const now = performance.now(), dt = Math.min(0.05, (now - (W.t || now)) / 1000); W.t = now;
+  const K = WIND_K, mppC = S.cam.dist * 2 * Math.tan(FOV / 2) / S.canvas.clientHeight;   // 화면 중심의 메르카토르 m/화소
+  const speed = WIND_PX * mppC / WIND_T;   // 1 m/s → 초당 메르카토르 m
+  if (!W.parts) {
+    const cnt = Math.round(WIND_PARTS * Math.min(1, 2.5 / Math.max(0.5, WIND.wsd)));
+    W.parts = Array.from({length: cnt}, () => ({tr: new Float32Array(K * 3)}));
+    for (const p of W.parts) { windSpawn(p, A, F); p.age = Math.random() * p.life; }
+  }
+  const dpr = window.devicePixelRatio || 1, zs = S.zScale, cx = S.cam.x, cy = S.cam.y, step = WIND_T / K;
+  const verts = W.verts ??= new Float32Array(WIND_PARTS * (2 * (K + 1) + 2) * 5);
+  let nv = 0;
+  const put = (x, y, z, al, side) => { const o = nv++ * 5; verts[o] = x; verts[o + 1] = y; verts[o + 2] = z; verts[o + 3] = al; verts[o + 4] = side; };
+  for (const p of W.parts) {
+    p.age += dt;
+    const w = windSample(F, p.x, p.y);
+    if (!w || p.age > p.life || windQ(A, p.x, p.y) > 1) { windSpawn(p, A, F); continue; }
+    p.x += w[0] * speed * dt; p.y += w[1] * speed * dt;
+    p.acc += dt;
+    if (p.acc >= step || !p.n) {   // 꼬리 점: step초마다 하나(가장 오래된 것부터 밀려난다)
+      p.acc = 0;
+      p.tr.copyWithin(3, 0, (K - 1) * 3);
+      p.tr[0] = p.x; p.tr[1] = p.y; p.tr[2] = w[2];
+      p.n = Math.min(K, p.n + 1);
+    }
+    if (p.n < 2) continue;
+    // 가장자리·나고 사라질 때 옅게
+    const q = windQ(A, p.x, p.y), fade = Math.min(1, p.age / 0.6, (p.life - p.age) / 1, (1 - q) / 0.3);
+    if (fade <= 0.01) continue;
+    // 띠: 머리(지금 위치) → 꼬리. 옆 방향은 땅 위 수평으로, 너비는 화면 중심 깊이 기준 머리 1.6px → 꼬리 5px
+    const pts = [[p.x, p.y, w[2]]];
+    for (let k = 0; k < p.n; k++) pts.push([p.tr[k * 3], p.tr[k * 3 + 1], p.tr[k * 3 + 2]]);
+    const m = pts.length;
+    for (let k = 0; k < m; k++) {
+      const a = pts[Math.max(0, k - 1)], b = pts[Math.min(m - 1, k + 1)];
+      let tx = a[0] - b[0], ty = a[1] - b[1];
+      const l = Math.hypot(tx, ty) || 1; tx /= l; ty /= l;
+      const f = 1 - k / (m - 1), half = (0.8 + 1.7 * (1 - f)) * dpr * mppC, al = fade * (0.04 + 0.36 * f);
+      const X = pts[k][0] - cx, Y = pts[k][1] - cy, Z = (pts[k][2] + WIND_LIFT) * zs;
+      if (k === 0) put(X - ty * half, Y + tx * half, Z, 0, -1);   // 앞 띠와 잇는 퇴화 삼각형
+      put(X - ty * half, Y + tx * half, Z, al, -1);
+      put(X + ty * half, Y - tx * half, Z, al, 1);
+      if (k === m - 1) put(X + ty * half, Y - tx * half, Z, 0, 1);
+    }
+  }
+  W.nv = nv;
+  if (!nv) return;
+  const {gl, g} = S, sm = g.smoke;
+  gl.useProgram(sm.prog); gl.bindVertexArray(sm.vao);
+  gl.bindBuffer(gl.ARRAY_BUFFER, sm.buf); gl.bufferData(gl.ARRAY_BUFFER, verts.subarray(0, nv * 5), gl.STREAM_DRAW);
+  gl.uniformMatrix4fv(sm.uMVP, false, S.mvp); gl.uniform3f(sm.uEye, ...S.basis.e); gl.uniform1f(sm.uPull, HW_PULL);
+  gl.depthMask(false); gl.enable(gl.BLEND); gl.depthFunc(gl.LEQUAL);
+  gl.drawArrays(gl.TRIANGLE_STRIP, 0, nv);
+  gl.depthFunc(gl.LESS); gl.depthMask(true); gl.disable(gl.BLEND);
+}
+
 function buildRoute(plan) {
   const {gl} = S, r = S.g.route;
   r.n = 0; S.routeOrigin = null;
@@ -422,6 +593,7 @@ function drawOverlays() {
     gl.drawArrays(gl.TRIANGLE_STRIP, 0, r.n);
     gl.depthFunc(gl.LESS); gl.depthMask(true); gl.disable(gl.BLEND);
   }
+  drawWind();
   const pts = S.pts = pointsNow();
   if (pts.length) {
     const p = g.pts, v = new Float32Array(pts.length * 11);
@@ -790,13 +962,14 @@ function draw(now) {
   S.prof = {upload: t1 - t0, camera: t2 - t1, select: t3 - t2, terrain: t4 - t3, overlays: t5 - t4, labels: t6 - t5, cpu: t6 - t0, gpu: S.gpuMs};
   S.frames++;
   pace(now, t6 - t0 + (S.gpuMs ?? 0));
-  if (S.uploads.length || S.anim || S.inertia || S.zoom || S.view.busy) render();   // 남은 올리기·움직임은 다음 프레임에
+  if (S.uploads.length || S.anim || S.inertia || S.zoom || S.view.busy || S.wind?.parts) render();   // 남은 올리기·움직임·바람 연기는 다음 프레임에
   emit('render');
   S.zs = out.reduce((a, [, t]) => (a[t.z] = (a[t.z] || 0) + 1, a), {});   // 바탕을 실제로 가져온 단계별 개수
   if (!S.firstDone && out.length && !need) {   // 필요한 세밀도의 타일(잎)이 모두 GPU에 올라간 첫 장면
     S.firstDone = true; S.tl.first = performance.now() - S.tl.t0; performance.mark('m3d:first-frame'); S.resolveFirst?.();
     render();   // 지명은 다음 프레임부터 받고 그린다
   }
+  if (!want.size && !S.inflight && !S.uploads.length) windIdle();
   if (!S.raf && !want.size && !S.inflight && !S.uploads.length) { emit('idle'); prefetchSoon(); }
 }
 
@@ -1267,6 +1440,7 @@ export async function enter({container, center, zoom, plan = null, markers = [],
     render();
   };
   S.ro = new ResizeObserver(fit); S.ro.observe(canvas); fit();
+  setWind(WIND);   // 바람이 켜져 있으면 이 장면의 바람장을 새로
   const me = S;
   await new Promise(r => { me.resolveFirst = r; me.settle = r; });   // 첫 장면 완성 또는 exit
 }
@@ -1336,7 +1510,7 @@ export function view() {
 export const stats = () => S && {frames: S.frames, routeVerts: S.g.route.n, points: S.pts?.length ?? 0, popup: !!S.popup, level: S.level, prof: S.prof, tl: S.tl, uploads: S.uploads.length, ...S.last, zs: S.zs, inflight: S.inflight, loaded: S.loaded,
   gpuTiles: [...S.cache.values()].filter(t => t.state === 2).length, freeLayers: S.free.length,
   elevTiles: [...S.elev.values()].filter(e => e.state === 2 && e.layer !== ZERO_LAYER).length, cam: {...S.cam},
-  gz: S.view?.gz, pitchLim: S.view?.lim, labels: S.lab.shown, labTiles: S.lab.size, prefetches: S.prefetches || 0, nearShown: S.lab.near, nearR: S.near[0]?.R, nearAll: S.near[0]?.items.length, nearBands: S.near.map(v => v?.items.length)};
+  gz: S.view?.gz, pitchLim: S.view?.lim, labels: S.lab.shown, labTiles: S.lab.size, prefetches: S.prefetches || 0, nearShown: S.lab.near, nearR: S.near[0]?.R, nearAll: S.near[0]?.items.length, nearBands: S.near.map(v => v?.items.length), wind: S.wind && {verts: S.wind.nv, field: S.wind.field && {ms: S.wind.field.ms, missing: S.wind.field.missing, dx: S.wind.field.dx}}};
 // 디버그: 명산이 왜 안 보이는지(far 너무 멂, off 화면 밖, edge 가장자리, overlap 겹침, hidden 산에 가림)
 export const famousWhy = () => (S?.famous ?? []).filter(p => p.why).map(p => `${p.n}${p.top10 ? '*' : ''}:${p.why}`);
 // 디버그: 후보의 화면 좌표 (점검 스크립트가 클릭 위치로 쓴다)
@@ -1358,3 +1532,10 @@ export function groundAt(cx, cy) {
   const g = ground(basis(), cx, cy);
   return g && toLatLng(S.cam.x + g[0], S.cam.y + g[1]);
 }
+// 디버그: 바람 연기 줄기 머리의 화면 위치와 가상 타원 안 정도(q), 지형 높이와 격자 높이
+export const windDebug = () => {
+  const W = S?.wind, F = W?.field, A = S && windArea();
+  if (!F || !A) return null;
+  return {A: {x: A.x - S.cam.x, y: A.y - S.cam.y, a: A.a, b: A.b, fx: A.fx, fy: A.fy}, center: project([A.x - S.cam.x, A.y - S.cam.y, 0]),
+    parts: W.parts.slice(0, 40).map(p => { const w = windSample(F, p.x, p.y); return {q: +windQ(A, p.x, p.y).toFixed(2), n: p.n, scr: w && project([p.x - S.cam.x, p.y - S.cam.y, (w[2] + WIND_LIFT) * S.zScale]), hg: w && Math.round(w[2]), ht: Math.round(heightAt(p.x, p.y))}; })};
+};

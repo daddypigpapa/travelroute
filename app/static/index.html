@@ -268,13 +268,14 @@ const app3d = window.app3d = {m3d: null, on: false,
     app3d.m3d.setRadiusCircle?.(ringOn); app3d.m3d.setHighways?.(hwOn); drawRing2d();
     await app3d.m3d.enter({container: $('map3d'), center: o.center || [c.lat, c.lng], zoom: o.zoom ?? map.getZoom(),
       plan, markers: planMarkers(plan), exaggeration: Number($('exag').value)});
+    windShow();
   },
   exit() {
     if (!app3d.on) return null;
     const v = app3d.m3d.exit();
     app3d.on = false; $('map3d').style.display = 'none'; $('to3d').textContent = '3D';
     if (v) map.setView(v.center, v.zoom, {animate: false});   // 2D·3D 모두 줌은 정수라 그대로 넘어간다
-    drawRing2d();
+    drawRing2d(); windShow();
     return v;
   }};
 // 우하단 줌·축척: 2D는 지도 이벤트로, 3D는 켜져 있는 동안 프레임마다 값이 바뀌었을 때만 고친다.
@@ -331,7 +332,7 @@ map.whenReady(showScale);
 $('to3d').onclick = () => app3d.on ? app3d.exit() : app3d.enter();
 
 // 날씨·풍량(오른쪽 위 토글): 화면 중심 기준으로 서버(기상청)에 묻고, 화면 위 오버레이(weatherfx.js)로 그린다.
-// 중심이 2km 넘게 옮겨지거나 10분이 지나면 다시 묻는다(서버도 30분·10분씩 보관). ?wx=rain|shower|sleet|snow로 강수를 강제(시험용)
+// 중심이 2km 넘게 옮겨지거나 10분이 지나면 다시 묻는다(서버도 30분·10분씩 보관). ?wx=rain|shower|sleet|snow로 강수를 강제(시험용), ?wind=250,6로 바람을 강제
 const WX_KIND = {1: 'rain', 2: 'sleet', 3: 'snow', 4: 'shower'};
 const DIR16 = ['북', '북북동', '북동', '동북동', '동', '동남동', '남동', '남남동', '남', '남남서', '남서', '서남서', '서', '서북서', '북서', '북북서'];
 const wxForce = new URLSearchParams(location.search).get('wx');
@@ -362,7 +363,9 @@ async function wxRefresh(kind, force = false) {
       btn.title = `${d.region_name} · ${d.point} 예보: ${d.wf ?? '-'} (강수확률 ${d.pop ?? '-'}%, ${d.tm_fc?.slice(8, 10)}시 발표)`;
     } else {
       if (!wx.windOn) return;
-      fx.setWind(d);
+      const fw = new URLSearchParams(location.search).get('wind')?.split(',').map(Number);   // ?wind=풍향,풍속 (시험용)
+      if (fw?.length === 2) Object.assign(d, {vec: fw[0], wsd: fw[1]});
+      wx.windData = d; windShow();
       btn.textContent = d.wsd == null ? '풍량 · -' : `풍량 · ${DIR16[Math.round(d.vec / 22.5) % 16]} ${d.wsd}m/s`;
       btn.title = `초단기실황 ${d.base?.slice(8, 10)}시 · 격자 ${d.nx},${d.ny} · ${d.vec}°에서 불어옴. 연기 길이가 풍속`;
     }
@@ -379,8 +382,14 @@ $('wx').onclick = async () => {
 $('wind').onclick = async () => {
   wx.windOn = !wx.windOn; $('wind').setAttribute('aria-pressed', String(wx.windOn));
   if (wx.windOn) wxRefresh('wind', true);
-  else { $('wind').textContent = '풍량'; (await wx.fx)?.setWind(null); }
+  else { $('wind').textContent = '풍량'; wx.windData = null; windShow(); }
 };
+// 바람은 2D에서는 화면 위 연기(weatherfx.js), 3D에서는 엔진 안에서 지형을 타는 연기(terrain.js setWind)
+async function windShow() {
+  const d = wx.windOn ? wx.windData : null, in3d = app3d.on && app3d.m3d?.setWind;
+  (await wx.fx)?.setWind(in3d ? null : d);
+  app3d.m3d?.setWind?.(in3d ? d : null);
+}
 setInterval(() => { if (wx.on) wxRefresh('wx'); if (wx.windOn) wxRefresh('wind'); }, 1500);
 $('exag').onchange = () => app3d.m3d?.setExaggeration(Number($('exag').value));
 if (new URLSearchParams(location.search).get('debug') === '1') import('/static/debug.js');
