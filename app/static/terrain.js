@@ -19,7 +19,8 @@ const ERR_CSS = Math.SQRT2;
 const UPLOAD_MS = 4, SLOW_MS = 16, SLOW_N = 30;   // 움직이는 30프레임의 그리기 시간(CPU+GPU) 중앙값이 16ms를 넘으면 한 단계 낮춘다
 const FOV = 40 * Math.PI / 180, MAX_PITCH = 75 * Math.PI / 180;
 const BOUNDS = [124.5, 33.0, 131.0, 38.7];        // 서, 남, 동, 북 (map3d.js와 같다)
-const SKY = [0xaa / 255, 0xd3 / 255, 0xdf / 255];
+// 하늘 = 먼 곳 안개(HAZE) 색: 지평선에서 땅과 하늘이 이어지게
+const SKY = [0.84, 0.90, 0.93];
 // 서버가 아는 모든 타일의 고도 범위(m). 모듈을 받을 때 한 번 요청한다. 있으면 받기 전부터 타일 상자가 정확해
 // 첫 프레임에 필요한 타일을 한꺼번에 고른다. 실패하면 아래 어림(H_UNKNOWN, 부모 범위)으로 돌아간다
 let RANGES = null;
@@ -39,8 +40,8 @@ layout(location=0) in vec2 aGrid;   // -1..칸수+1. 가장자리 바깥 한 줄
 layout(location=1) in vec4 aTile;   // 서쪽 x, 북쪽 y (카메라 중심 기준 m), 한 변(m), 바탕 층
 layout(location=2) in vec4 aElev;   // 고도 층, 고도 타일 안에서 이 타일의 시작 u·v, 비율(1, 1/2, 1/4)
 layout(location=3) in vec3 aBase;   // 바탕 층 안에서 쓸 부분: 시작 u·v, 비율. 제 타일은 (0,0,1), 조상으로 대신 그리는 조각은 그 일부
-uniform mat4 uMVP; uniform float uZ, uCells; uniform sampler2DArray uElev;
-out vec3 vUV; out vec2 vT; out float vSize; out vec2 vP; flat out vec4 vElev;
+uniform mat4 uMVP; uniform float uZ, uCells; uniform sampler2DArray uElev; uniform vec3 uEye;
+out vec3 vUV; out vec2 vT; out float vSize; out vec2 vP; out float vD; flat out vec4 vElev;
 void main() {
   vec2 g = clamp(aGrid, 0.0, uCells);
   vec2 ue = aElev.yz + g / uCells * aElev.w;   // 고도 타일 안 위치(0~1)
@@ -51,6 +52,7 @@ void main() {
   vec2 uv = g / uCells;
   vUV = vec3(aBase.xy + uv * aBase.z, aTile.w); vT = uv; vSize = aTile.z; vElev = aElev;
   vP = vec2(aTile.x + uv.x * aTile.z, aTile.y - uv.y * aTile.z);
+  vD = distance(vec3(vP, h), uEye);   // 눈에서의 거리(안개)
   gl_Position = uMVP * vec4(vP, h, 1.0);
 }`;
 // 먼 곳 덜어내기(FAR): 화면 중심에서 산 표시 반경의 2배(uCut.x, 메르카토르 m, 0이면 안 함)보다 먼 곳은 도로색(따뜻한 색)을
@@ -69,8 +71,8 @@ float farK(vec2 p) {
 
 const FS = `#version 300 es
 precision highp float; precision highp sampler2DArray;
-uniform sampler2DArray uElev, uBase; uniform float uZ;
-in vec3 vUV; in vec2 vT; in float vSize; in vec2 vP; flat in vec4 vElev; out vec4 o;
+uniform sampler2DArray uElev, uBase; uniform float uZ; uniform vec2 uFog;
+in vec3 vUV; in vec2 vT; in float vSize; in vec2 vP; in float vD; flat in vec4 vElev; out vec4 o;
 ${FAR}
 float H(vec2 ue) {   // 고도 타일 안 위치. RG8 두 바이트를 따로 선형 보간해도 합친 값의 보간과 같다
   vec4 e = texture(uElev, vec3((ue * 256.0 + 0.5) / 257.0, vElev.x));
@@ -89,7 +91,8 @@ void main() {
   float mag = 1.0 / max(max(fwidth(vUV.x), fwidth(vUV.y)) * float(textureSize(uBase, 0).x), 1e-6);
   float warm = clamp((c.r - max(c.g, c.b)) * 6.0, 0.0, 1.0);
   c = mix(c, vec3(0.949, 0.937, 0.914), max(smoothstep(3.0, 10.0, mag) * 0.85, farK(vP)) * warm);
-  o = vec4(c * (0.45 + 0.75 * l), 1.0);
+  // 대기 원근(안개): 눈에서 uFog.x부터 uFog.y까지 하늘색으로. 낮게 기울이면 지평선 쪽 땅이 하늘로 사라진다
+  o = vec4(mix(c * (0.45 + 0.75 * l), vec3(0.84, 0.90, 0.93), smoothstep(uFog.x, uFog.y, vD)), 1.0);
 }`;
 
 // 경로 띠: 점마다 정점 2개(양옆). 앞뒤 점의 화면 방향으로 법선을 구해 화소 단위로 벌린다
@@ -280,7 +283,8 @@ function setup(gl) {
   Object.assign(pts, U(pts.prog, 'uMVP'));
   gl.bindVertexArray(null);
   return {prog, vao, meshes, inst, route, hw, pts, uMVP: gl.getUniformLocation(prog, 'uMVP'), uZ: gl.getUniformLocation(prog, 'uZ'),
-    uCells: gl.getUniformLocation(prog, 'uCells'), uCut: gl.getUniformLocation(prog, 'uCut')};
+    uCells: gl.getUniformLocation(prog, 'uCells'), uCut: gl.getUniformLocation(prog, 'uCut'),
+    uEye: gl.getUniformLocation(prog, 'uEye'), uFog: gl.getUniformLocation(prog, 'uFog')};
 }
 
 // --- 경로·후보 ---
@@ -328,11 +332,11 @@ function buildHighways(d) {
   gl.bufferData(gl.ARRAY_BUFFER, v.subarray(0, k), gl.STATIC_DRAW);
   h.n = k / 10;
 }
-function cutNow() {   // FAR의 uCut: 3D 포커스 영역(바깥 큰 원) 반경의 2배(메르카토르 m), 앞쪽 수평 방향, 그 중심까지 민 거리
+function cutNow() {   // FAR의 uCut: 가장 바깥 띠(BANDS-1)의 포커스 영역 반경(메르카토르 m), 앞쪽 수평 방향, 그 중심까지 민 거리
   const R = radiusKm(zoomNow());
   if (!R) return [0, 0, 1, 0];
-  const f = focus3d(R);
-  return [2 * f.R * f.m, Math.sin(S.cam.az), Math.cos(S.cam.az), f.off];
+  const f = focus3d(R * 2 ** (BANDS - 1));
+  return [f.R * f.m, Math.sin(S.cam.az), Math.cos(S.cam.az), f.off];
 }
 function drawHighways() {
   const {gl, g, cam} = S, h = g.hw, r = g.route, z = zoomNow();
@@ -769,6 +773,8 @@ function draw(now) {
   gl.uniform1f(g.uCells, mesh.cells);
   const cut = S.cut = cutNow();
   gl.uniform4f(g.uCut, ...cut);
+  gl.uniform3f(g.uEye, ...S.basis.e);
+  gl.uniform2f(g.uFog, FOG[0] * S.cam.dist, FOG[1] * S.cam.dist);
   gl.bindBuffer(gl.ARRAY_BUFFER, g.inst);
   gl.bufferData(gl.ARRAY_BUFFER, inst, gl.DYNAMIC_DRAW);
   if (out.length) gl.drawElementsInstanced(gl.TRIANGLES, mesh.count, gl.UNSIGNED_SHORT, 0, out.length);
@@ -838,10 +844,16 @@ function focus3d(R) {
   return {R: R * FOCUS_K, x, y, lat, lng, off, m};
 }
 const NEAR_MAX = 10, NEAR_ASK = 30;
+// 포커스 밖 단계(C): 띠 k(0 = 포커스 영역)는 줌을 k만큼 낮춘 규칙. 띠 k의 포커스 영역은 반경이 2^k배인 원(같은 식으로 앞으로 민다)이고,
+// 그 안에서 띠 k-1의 원 밖에 있는 산만 그 띠 몫(높은 순 NEAR_MAX)이 된다. 띠를 지나면 안개(D)가 받아 사라지게 한다.
+// 도로는 바탕 그림이 거리에 따라 거친 단계로 그려져(그 단계의 국가도로망 규칙) 저절로 띠마다 줄고, 마지막 띠 밖은 도로색을 지운다(FAR)
+const BANDS = 3;
+// 안개(D): 눈에서 카메라 거리의 3배부터 9배까지 하늘색으로(기울기 0에서는 화면 안이 다 1.1배 안이라 없다). 지명은 6배까지
+const FOG = [3, 9];
 let FAMOUS = null, CIRCLE = false;
-function peakItem(d, fam) {
+function peakItem(d, fam, band = 0) {
   const [x, y] = toMerc(d.lat, d.lng);
-  return {n: d.n, k: 'peak', e: d.e, lat: d.lat, lng: d.lng, x, y, fam, top10: !!d.top10, near: !fam,
+  return {n: d.n, k: 'peak', e: d.e, lat: d.lat, lng: d.lng, x, y, fam, top10: !!d.top10, near: !fam, band,
     id: `${fam ? '명산' : '산'}:${d.n}@${d.lat.toFixed(4)},${d.lng.toFixed(4)}`,
     st: fam ? [12, 700, '#6b4423'] : LAB_STYLE.peak, text: `${d.n} ${d.e}m`, zmin: 0,
     pri: fam ? (d.top10 ? 900 : 2500) - d.e / 10 : 3500 - d.e / 10};   // 10대 명산은 나라 이름 다음(도 이름보다 먼저), 100대는 도시 다음, 반경 안 산은 읍면 다음에 자리 차지
@@ -851,21 +863,21 @@ function loadFamous() {
     .catch(e => { console.warn('명산 목록 실패', e); FAMOUS = null; return []; });
   return FAMOUS;
 }
-function nearPeaks(R, lat, lng) {   // 반경 안 산 목록: 반경이 바뀌거나 중심이 반경의 10% 넘게 움직이면 새로 받는다
-  const v = S.near;
-  if (S.nearBusy || (v && v.R === R && kmBetween(v.lat, v.lng, lat, lng) < R * 0.1)) return;
+function nearPeaks(k, R, lat, lng) {   // 띠 k의 포커스 영역 안 산 목록: 반경이 바뀌거나 중심이 반경의 10% 넘게 움직이면 새로 받는다
+  const v = S.near[k];
+  if (S.nearBusy[k] || (v && v.R === R && kmBetween(v.lat, v.lng, lat, lng) < R * 0.1)) return;
   const me = S;
-  S.nearBusy = true;
+  S.nearBusy[k] = true;
   fetch(`/peaks/near?lat=${lat.toFixed(4)}&lng=${lng.toFixed(4)}&r=${R}&n=${NEAR_ASK}`)
     .then(r => r.ok ? r.json() : [])
     .then(list => {
       if (S !== me) return;
       const fam = S.famous ?? [];   // 명산 정상과 300m 안이면 명산 이름으로 이미 나온다
-      S.near = {R, lat, lng, items: list.map(d => peakItem(d, false))
+      S.near[k] = {R, lat, lng, items: list.map(d => peakItem(d, false, k))
         .filter(p => !fam.some(f => kmBetween(f.lat, f.lng, p.lat, p.lng) < 0.3))};
     })
     .catch(e => console.warn('반경 안 산 실패', e))
-    .finally(() => { if (S === me) { S.nearBusy = false; render(); } });
+    .finally(() => { if (S === me) { S.nearBusy[k] = false; render(); } });
 }
 function kmBetween(a, b, c, d) {
   const k = Math.PI / 180, h = Math.sin((c - a) * k / 2) ** 2 + Math.cos(a * k) * Math.cos(c * k) * Math.sin((d - b) * k / 2) ** 2;
@@ -942,11 +954,15 @@ function drawLabels(out, eye) {
   ctx.clearRect(0, 0, W, H);
   if (!S.firstDone) return;   // 첫 장면(지형·바탕)이 끝난 뒤에 받고 그린다: 첫 장면 시간을 빼앗지 않게
   const zc = zoomNow(), R = radiusKm(zc), [clat, clng] = toLatLng(S.cam.x, S.cam.y);
-  if (CIRCLE && R) { drawCircle(ctx, R, clat); drawCircle(ctx, R, clat, FOCUS_K, 'rgba(37,99,235,0.9)'); }
+  if (CIRCLE && R) {
+    drawCircle(ctx, R, clat);
+    for (let k = BANDS - 1; k >= 0; k--) drawCircle(ctx, R * 2 ** k, clat, FOCUS_K, `rgba(37,99,235,${k ? 0.45 : 0.9})`);   // 옅은 파랑 = 바깥 띠
+  }
   if (!S.famous) loadFamous().then(list => { if (S && !S.famous) { S.famous = list; render(); } });
   if (!S.admin) loadAdmin().then(list => { if (S && !S.admin) { S.admin = list.map(d => ({...d, ...xyOf(d)})); render(); } });
-  const F = R ? focus3d(R) : null;   // 반경 안 산은 3D 포커스 영역(바깥 큰 원) 안에서
-  if (F) nearPeaks(F.R, F.lat, F.lng);
+  // 반경 안 산: 띠마다 그 띠 줌의 반경으로 포커스 영역(바깥 큰 원)을 잡는다. 반경이 0(줌 10 미만)인 띠는 없다
+  const FB = [];
+  for (let k = 0; k < BANDS && R; k++) { const r = radiusKm(zc - k); if (!r) break; FB.push(focus3d(r)); nearPeaks(k, FB[k].R, FB[k].lat, FB[k].lng); }
   // 그린 바탕 타일마다 지명 타일 하나(한 단계 거칠게). 아직 없으면 받아 오고, 그동안은 받아 둔 조상 타일로 대신
   const use = new Set(), want = [];
   for (const t of out) {
@@ -960,15 +976,17 @@ function drawLabels(out, eye) {
   for (const l of use) for (const d of l.items) if (d.k !== 'peak' && !seen.has(d.id)) { seen.add(d.id); cand.push(d); }
   const fam = S.famous ?? [];
   cand.push(...(S.admin ?? []), ...famousAt(fam, zc - D3));
-  if (F && S.near?.R === F.R) {   // 받은 뒤 중심이 조금 움직였어도 지금 포커스 영역 안의 것만
-    cand.push(...S.near.items.filter(p => Math.hypot(p.x - F.x, p.y - F.y) <= F.R * F.m));
-  }
+  const inF = (p, F) => Math.hypot(p.x - F.x, p.y - F.y) <= F.R * F.m;
+  FB.forEach((F, k) => {   // 받은 뒤 중심이 조금 움직였어도 지금 그 띠 안(안쪽 띠의 원 밖)의 것만
+    if (S.near[k]?.R === F.R) cand.push(...S.near[k].items.filter(p => inF(p, F) && !(k && inF(p, FB[k - 1]))));
+  });
   cand.sort((a, b) => a.pri - b.pri);
-  const boxes = [], far = S.cam.dist * 6, roads = new Map();
-  let n = 0, budget = HIDE_PER_FRAME, nearShown = 0;
+  const boxes = [], far = S.cam.dist * (FOG[0] + FOG[1]) / 2, roads = new Map();   // 안개가 반을 넘는 곳의 지명은 없다
+  let n = 0, budget = HIDE_PER_FRAME;
+  const nearShown = Array(BANDS).fill(0);   // 띠마다 따로 센다
   for (const d of cand) {
     if (n >= LAB_MAX) break;
-    if (d.near && nearShown >= NEAR_MAX) continue;
+    if (d.near && nearShown[d.band] >= NEAR_MAX) continue;
     if (d.ghV !== S.elevV) { d.gh = heightAt(d.x, d.y); d.ghV = S.elevV; }   // 지면 높이는 고도 타일이 바뀔 때만 다시
     const p = [d.x - S.cam.x, d.y - S.cam.y, (d.gh + 2) * S.zScale];
     const de = Math.hypot(p[0] - eye[0], p[1] - eye[1], p[2] - eye[2]);
@@ -999,7 +1017,7 @@ function drawLabels(out, eye) {
     if (d.hid) { d.why = 'hidden'; continue; }
     d.why = 'shown';
     boxes.push(...place.b); n++;
-    if (d.near) nearShown++;
+    if (d.near) nearShown[d.band]++;
     if (d.w) { if (!roads.has(d.n)) roads.set(d.n, []); roads.get(d.n).push(s); }
     if (place.side) {
       const q = place.side;
@@ -1007,7 +1025,7 @@ function drawLabels(out, eye) {
       ctx.drawImage(d.sprT.c, q[0], q[1], d.sprT.w, d.sprT.h);
     } else ctx.drawImage(sp.c, top[0], top[1], sp.w, sp.h);
   }
-  S.lab.shown = n; S.lab.near = nearShown;
+  S.lab.shown = n; S.lab.near = nearShown.join('/');
 }
 
 // 카메라 움직임: easeTo(측정용 회전)와 끌기 관성
@@ -1175,7 +1193,7 @@ export async function enter({container, center, zoom, plan = null, markers = [],
     tq: gl.getExtension('EXT_disjoint_timer_query_webgl2'), queries: [], q: null, gpuMs: null,
     exag: exaggeration, zScale: exaggeration / Math.cos(center[0] * Math.PI / 180),   // 메르카토르는 위도만큼 늘어난다
     cam: {x: cx, y: cy, az: 0, pitch: 55 * Math.PI / 180, dist}, zoom: null, h: H, view: null, basis: null,
-    lab: Object.assign(new Map(), {canvas: p.lab, ctx: p.lab.getContext('2d'), shown: 0}), labInflight: 0, elevV: 0, famous: null, near: null, nearBusy: false};
+    lab: Object.assign(new Map(), {canvas: p.lab, ctx: p.lab.getContext('2d'), shown: 0}), labInflight: 0, elevV: 0, famous: null, near: [], nearBusy: []};
   const [w, s, e, n] = BOUNDS, [x0, y0] = tileOf(...toMerc(n, w), ROOT_Z), [x1, y1] = tileOf(...toMerc(s, e), ROOT_Z);
   for (let y = y0; y <= y1; y++) for (let x = x0; x <= x1; x++) S.roots.push(tile(ROOT_Z, x, y, null));
   buildRoute(plan);
@@ -1265,7 +1283,7 @@ export function view() {
 export const stats = () => S && {frames: S.frames, routeVerts: S.g.route.n, points: S.pts?.length ?? 0, popup: !!S.popup, level: S.level, prof: S.prof, tl: S.tl, uploads: S.uploads.length, ...S.last, zs: S.zs, inflight: S.inflight, loaded: S.loaded,
   gpuTiles: [...S.cache.values()].filter(t => t.state === 2).length, freeLayers: S.free.length,
   elevTiles: [...S.elev.values()].filter(e => e.state === 2 && e.layer !== ZERO_LAYER).length, cam: {...S.cam},
-  gz: S.view?.gz, pitchLim: S.view?.lim, labels: S.lab.shown, labTiles: S.lab.size, prefetches: S.prefetches || 0, nearShown: S.lab.near, nearR: S.near?.R, nearAll: S.near?.items.length};
+  gz: S.view?.gz, pitchLim: S.view?.lim, labels: S.lab.shown, labTiles: S.lab.size, prefetches: S.prefetches || 0, nearShown: S.lab.near, nearR: S.near[0]?.R, nearAll: S.near[0]?.items.length, nearBands: S.near.map(v => v?.items.length)};
 // 디버그: 명산이 왜 안 보이는지(far 너무 멂, off 화면 밖, edge 가장자리, overlap 겹침, hidden 산에 가림)
 export const famousWhy = () => (S?.famous ?? []).filter(p => p.why).map(p => `${p.n}${p.top10 ? '*' : ''}:${p.why}`);
 // 디버그: 후보의 화면 좌표 (점검 스크립트가 클릭 위치로 쓴다)
