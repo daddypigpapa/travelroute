@@ -169,10 +169,11 @@ void main() {
   c = mix(c, vec3(0.98, 0.58, 0.36), uTw * pow(toward, 3.0) * exp(-h * 6.0) * (1.0 - 0.8 * uCloud));   // 노을: 해 쪽 지평선
   float sd = max(dot(d, uSun), 0.0);
   c += uSunC * (pow(sd, 900.0) * 3.0 + pow(sd, 18.0) * 0.22) * (1.0 - 0.9 * uCloud) * step(-0.02, uSun.z);
-  if (uNight > 0.0 && d.z > 0.0) {   // 별(맑을수록)
-    vec2 g = floor(vec2(atan(d.y, d.x) * 300.0, d.z * 300.0));
-    float s = step(0.997, hash(g)) * uNight * (1.0 - uCloud) * smoothstep(0.02, 0.2, d.z);
-    c += vec3(s * 0.8);
+  if (uNight > 0.0 && d.z > 0.0) {   // 맑은 밤의 별: 낮 색 하늘 위에서도 보이게 흰 점 + 옅은 빛무리, 일부는 크게
+    vec2 q = vec2(atan(d.y, d.x) * 260.0, asin(d.z) * 260.0), g = floor(q), f = fract(q) - 0.5;
+    float r = hash(g), b = step(0.993, r), big = step(0.9985, r);
+    float s = b * (smoothstep(0.5, 0.0, length(f)) * 0.7 + 0.3 * smoothstep(0.25, 0.0, length(f))) * (1.0 + big);
+    c = mix(c, vec3(1.0, 0.98, 0.92), clamp(s * uNight * (1.0 - uCloud) * smoothstep(0.0, 0.03, d.z), 0.0, 1.0));
   }
   if (d.z > 0.002) {   // 구름 평면까지 거리는 지평선 쪽에서 120km로 끊어 무늬가 잘게 뭉개지지 않게
     vec2 p = uOff + d.xy / max(d.z, 0.025) * 3000.0 / 9000.0;
@@ -508,11 +509,10 @@ function skyState() {   // → S.sky: 하늘 셰이더·안개·지형 밝기에
   if (!w) { hor = SKY; cloud = 0.25; }   // 날씨를 받기 전: 예전 하늘색
   const sun = sunPos(lat, lng, w?.time ?? new Date()), altD = sun.alt * 180 / Math.PI;
   const night = Math.min(1, Math.max(0, (-altD - 2) / 10)), tw = Math.max(0, 1 - Math.abs(altD - 1) / 8);   // 어스름: 해 높이 -7~9°
-  const nZen = mixv([0.02, 0.04, 0.10], [0.07, 0.07, 0.09], cloud), nHor = mixv([0.10, 0.13, 0.22], [0.15, 0.16, 0.19], cloud);
-  zen = mixv(zen, nZen, night); hor = mixv(mixv(hor, [0.93, 0.80, 0.70], tw * 0.35 * (1 - cloud)), nHor, night);
-  ccol = mixv(ccol, [0.16, 0.17, 0.20], night);
+  // 밤이라도 하늘·지도는 어둡게 하지 않는다(날씨 색 그대로). 밤은 맑을 때 별만 띄운다
+  hor = mixv(hor, [0.93, 0.80, 0.70], tw * 0.35 * (1 - cloud));
   const sunV = [Math.sin(sun.az) * Math.cos(sun.alt), Math.cos(sun.az) * Math.cos(sun.alt), Math.sin(sun.alt)];   // 동=+x, 북=+y
-  S.sky = {zen, hor, cloud, ccol, lit: lit * (1 - 0.45 * night), tw, night, sun: sunV, key, altD};
+  S.sky = {zen, hor, cloud, ccol, lit, tw, night: key === 'DB01' || key === 'DB02' ? night : 0, sun: sunV, key, altD};
 }
 function drawSky() {
   const {gl} = S, k = S.g.sky, b = S.basis, sk = S.sky, W = S.canvas.clientWidth, H = S.canvas.clientHeight, tn = Math.tan(FOV / 2);
