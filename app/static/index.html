@@ -35,17 +35,32 @@
   #wrap { flex: 1; position: relative; }
   #map, #map3d { position: absolute; inset: 0; background: #aad3df; }
   #map3d { display: none; z-index: 1000; }
-  #ctl { position: absolute; top: 10px; right: 10px; z-index: 1001; display: flex; gap: 4px; }
-  #ctl button, #ctl select, #ctl2 button { width: auto; margin: 0; padding: 4px 10px; }
-  /* 둘째 줄: 생활안전지도(행정안전부) 시설. 오른쪽 끝은 확대·축소 단추 자리라 비운다 */
-  #ctl2 { position: absolute; top: 44px; right: 54px; z-index: 1001; display: flex; gap: 4px; align-items: center; }
-  #ctl2 .lbl { font-size: 12px; color: #555; background: rgba(255,255,255,.85); padding: 2px 6px; border-radius: 4px; }
-  #hw[aria-pressed="true"] { background: #fce7ec; border-color: #c8385a; color: #9f1239; }
-  #ring[aria-pressed="true"] { background: #fee2e2; border-color: #dc2626; color: #b91c1c; }
-  .poi[aria-pressed="true"] { background: #f1f5f9; border-color: var(--c); color: var(--c); box-shadow: inset 0 -3px 0 var(--c); }
-  #trail[aria-pressed="true"] { background: #fff1e6; border-color: #9a3412; color: #9a3412; }
-  #cont[aria-pressed="true"] { background: #f5ebe0; border-color: #8a5a32; color: #6b3f1d; }
-  #wx[aria-pressed="true"], #wind[aria-pressed="true"] { background: #e0f2fe; border-color: #0284c7; color: #075985; }
+  /* 오른쪽 위 조작 버튼: 기본 줄(반경·날씨·바람·시설·2D/3D·고도 과장)과 '시설' 드롭다운. 모양은 '목적지' 버튼의 90% */
+  #ctl { position: absolute; top: 10px; right: 10px; z-index: 1001; }
+  #ctl .bar { display: flex; gap: 5px; align-items: center; justify-content: flex-end; }
+  .tb { width: auto; margin: 0; padding: 5px 13px; border: 1px solid #ccc; border-radius: 16px; background: #fff; color: #222;
+    box-shadow: 0 2px 6px rgba(0,0,0,.15); font: inherit; font-size: 12.6px; font-weight: 600; line-height: 1.4; cursor: pointer; white-space: nowrap;
+    transition: transform .15s ease, box-shadow .15s ease, background-color .15s ease, color .15s ease, opacity .12s ease; }
+  select.tb { padding: 4px 8px; }
+  .tb[aria-pressed="true"] { background: var(--c, #2563eb); border-color: var(--c, #2563eb); color: #fff; }
+  #ring { --c: #dc2626; } #wx, #wind { --c: #0284c7; } #trail { --c: #9a3412; } #cont { --c: #8a5a32; } #facBtn { --c: #334155; }
+  #facBtn .car { display: inline-block; margin-left: 3px; transition: transform .2s; } #facBtn[aria-expanded="true"] .car { transform: rotate(180deg); }
+  /* 시설 드롭다운: 열면 위에서부터 차례로(마지막까지 약 0.5초). 각 줄은 오른쪽 끝 맞춤 */
+  #fac { position: absolute; top: calc(100% + 6px); right: 0; display: flex; flex-direction: column; align-items: flex-end; gap: 5px; pointer-events: none; }
+  #fac.open { pointer-events: auto; }
+  #fac .row { display: flex; gap: 5px; align-items: center; }
+  #fac .item { opacity: 0; transform: translateY(-8px); pointer-events: none; }
+  #fac.open .item { opacity: 1; transform: none; pointer-events: auto; }
+  #fac.anim .item { transition-delay: calc(var(--i) * 32ms); }
+  #fac .tb:hover, #fac .tb:focus-visible { transform: translateX(-3px) scale(1.06); box-shadow: 0 5px 14px rgba(0,0,0,.25); }
+  #fac .tb:not([aria-pressed="true"]):hover { background: #f8fafc; color: var(--c, #222); border-color: var(--c, #999); }
+  /* 주유소 상표: 주유소를 켜면 왼쪽으로 하나씩(스태거). 조금 작은 버튼 */
+  #gasBrands { display: flex; flex-direction: row-reverse; gap: 4px; }
+  #gasBrands .tb { --c: #dc2626; padding: 3px 9px; font-size: 11px; opacity: 0; transform: translateX(12px) scale(.9); pointer-events: none; }
+  #gasBrands.show .tb { opacity: 1; transform: none; pointer-events: auto; }
+  #gasBrands.anim .tb { transition-delay: calc(var(--j) * 35ms); }
+  #fac:not(.open) #gasBrands .tb { opacity: 0; pointer-events: none; transition-delay: 0s; }
+  #gasBrands .all { --c: #475569; }
   #profile { height: 120px; border-top: 1px solid #ddd; box-sizing: border-box; }
   #profile[hidden] { display: none; }   /* 경로가 없으면 숨겨 지도가 화면 아래 끝까지 */
   fieldset { border: 1px solid #ddd; border-radius: 6px; margin: 0 0 10px; padding: 8px; }
@@ -145,9 +160,8 @@
 <div id="main">
   <div id="wrap"><div id="map"></div><div id="map3d"></div>
     <div id="topl"><button type="button" id="openTrip" aria-haspopup="dialog">목적지</button><button type="button" id="showOut" hidden>결과</button></div>
-    <div id="ctl"><button id="hw" aria-pressed="true" title="3D에서 고속도로를 따로 또렷하게 (줌 10 이상)">고속도로</button><button id="ring" aria-pressed="false" title="시험용: 산 표시 반경 원 (줌 10 이상)">◎ 반경</button><button class="poi" id="poi-gas" style="--c:#dc2626" aria-pressed="false" title="주유소(오피넷, 줌 12부터, 반경 5km까지)">주유소</button><button class="poi" id="poi-cvs" style="--c:#16a34a" aria-pressed="false" title="편의점(생활안전지도 전국 5.5만 곳 내장, 줌 14부터)">편의점</button><button class="poi" id="poi-hanaro" style="--c:#b45309" aria-pressed="false" title="하나로마트(카카오, 줌 11부터)">하나로</button><button class="poi" id="poi-stay" style="--c:#7c3aed" aria-pressed="false" title="숙박(카카오 숙박 분류: 호텔·콘도·펜션·모텔 등, 줌 13부터)">숙박</button><button class="poi" id="poi-rest" style="--c:#0369a1" aria-pressed="false" title="고속도로 휴게소(한국도로공사 위치 172곳 줌 8부터, 나머지는 줌 10부터 카카오 실시간)">휴게소</button><button class="poi" id="poi-forest" style="--c:#0f766e" aria-pressed="false" title="자연휴양림·수목원(산림청 212곳, 줌 8부터)">휴양림</button><button id="trail" aria-pressed="false" title="등산로: 화면 중심에 온 산 하나(산림청 자료, 줌 11부터. 국립공원 일부는 빠져 있음)">등산로</button><button id="cont" aria-pressed="false" title="3D 등고선 (줌 12: 100m 간격, 500m마다 굵게. 줌에 따라 200·50·20m)">등고선</button><button id="wx" aria-pressed="false" title="화면 중심의 강수형태(기상청 단기 육상예보, 육상광역 구역)">날씨</button><button id="wind" aria-pressed="false" title="화면 중심의 바람(기상청 초단기실황). 연기 길이가 풍속">풍량</button><button id="to3d">3D</button>
-      <select id="exag" title="고도 과장"><option>1.0</option><option selected>1.5</option><option>2.0</option></select></div>
-    <div id="ctl2"><span class="lbl">생활안전</span><button class="poi" id="poi-police" style="--c:#1d4ed8" aria-pressed="false" title="경찰서·지구대·파출소·치안센터(생활안전지도 2,995곳 내장, 줌 11부터)">경찰</button><button class="poi" id="poi-fire" style="--c:#ea580c" aria-pressed="false" title="소방서·119안전센터 등(생활안전지도 2,136곳 내장, 줌 11부터)">소방</button><button class="poi" id="poi-pharm" style="--c:#db2777" aria-pressed="false" title="약국(생활안전지도 2.5만 곳 내장, 오늘 영업시간, 줌 13부터)">약국</button><button class="poi" id="poi-npcourse" style="--c:#65a30d" aria-pressed="false" title="국립공원 탐방코스(생활안전지도 199개, 거리·시간·난이도, 줌 9부터)">탐방코스</button></div>
+    <div id="ctl"><div class="bar"><button class="tb" id="ring" aria-pressed="false" title="시험용: 산 표시 반경 원 (줌 10 이상)">반경</button><button class="tb" id="wx" aria-pressed="false" title="화면 중심의 강수형태(기상청 단기 육상예보, 육상광역 구역)">날씨</button><button class="tb" id="wind" aria-pressed="false" title="화면 중심의 바람(기상청 초단기실황). 연기 길이가 풍속">바람</button><button class="tb" id="facBtn" aria-expanded="false" title="시설·지도 표시 토글">시설<span class="car">▾</span></button><button class="tb" id="to3d">3D</button><select class="tb" id="exag" title="고도 과장"><option>1.0</option><option selected>1.5</option><option>2.0</option></select><button id="hw" aria-pressed="true" hidden></button></div>
+      <div id="fac"><div class="row"><div id="gasBrands"></div><button class="tb item poi" id="poi-gas" style="--c:#dc2626;--i:0" aria-pressed="false" title="주유소(오피넷, 줌 12부터, 반경 5km까지). 켜면 왼쪽에 상표 선택">주유소</button></div><div class="row"><button class="tb item poi" id="poi-cvs" style="--c:#16a34a;--i:1" aria-pressed="false" title="편의점(생활안전지도 전국 5.5만 곳 내장, 줌 14부터)">편의점</button></div><div class="row"><button class="tb item poi" id="poi-hanaro" style="--c:#b45309;--i:2" aria-pressed="false" title="하나로마트(카카오, 줌 11부터)">하나로</button></div><div class="row"><button class="tb item poi" id="poi-stay" style="--c:#7c3aed;--i:3" aria-pressed="false" title="숙박(카카오 숙박 분류: 호텔·콘도·펜션·모텔 등, 줌 13부터)">숙박</button></div><div class="row"><button class="tb item poi" id="poi-rest" style="--c:#0369a1;--i:4" aria-pressed="false" title="고속도로 휴게소(한국도로공사 위치 172곳 줌 8부터, 나머지는 줌 10부터 카카오 실시간)">휴게소</button></div><div class="row"><button class="tb item poi" id="poi-forest" style="--c:#0f766e;--i:5" aria-pressed="false" title="자연휴양림·수목원(산림청 212곳, 줌 8부터)">휴양림</button></div><div class="row"><button class="tb item" id="trail" style="--i:6" aria-pressed="false" title="등산로: 화면 중심에 온 산 하나(산림청 자료, 줌 11부터. 국립공원 일부는 빠져 있음)">등산로</button></div><div class="row"><button class="tb item" id="cont" style="--i:7" aria-pressed="false" title="3D 등고선 (줌 12: 100m 간격, 500m마다 굵게. 줌에 따라 200·50·20m)">등고선</button></div><div class="row"><button class="tb item poi" id="poi-police" style="--c:#1d4ed8;--i:8" aria-pressed="false" title="경찰서·지구대·파출소·치안센터(생활안전지도 2,995곳 내장, 줌 11부터)">경찰</button></div><div class="row"><button class="tb item poi" id="poi-fire" style="--c:#ea580c;--i:9" aria-pressed="false" title="소방서·119안전센터 등(생활안전지도 2,136곳 내장, 줌 11부터)">소방</button></div><div class="row"><button class="tb item poi" id="poi-pharm" style="--c:#db2777;--i:10" aria-pressed="false" title="약국(생활안전지도 2.5만 곳 내장, 오늘 영업시간, 줌 13부터)">약국</button></div><div class="row"><button class="tb item poi" id="poi-npcourse" style="--c:#65a30d;--i:11" aria-pressed="false" title="국립공원 탐방코스(생활안전지도 199개, 거리·시간·난이도, 줌 9부터)">탐방코스</button></div></div></div>
     <div id="zs"><span class="num" id="zsZoom"></span><span><div class="bar" id="zsBar"></div><span class="num" id="zsLen"></span></span></div></div>
   <div id="profile" hidden></div>
 </div>
@@ -400,6 +414,7 @@ function poiDraw() {
     st.layer.clearLayers();
     if (!st.on) continue;
     for (const it of st.items) {
+      if (k === 'gas' && !gasBrands.has(it.brand)) continue;   // 고른 상표만
       L.circleMarker([it.lat, it.lng], {renderer: poiCanvas, radius: 5, color: '#fff', weight: 1.5, fillColor: POI[k].color, fillOpacity: 0.95}).bindPopup(it.html).addTo(st.layer);
       all.push({lat: it.lat, lng: it.lng, color: POI[k].color, html: it.html});
     }
@@ -449,8 +464,46 @@ async function poiRefresh(k, force = false) {
 }
 for (const k of Object.keys(POI)) $('poi-' + k).onclick = () => {
   const st = poiState[k]; st.on = !st.on; $('poi-' + k).setAttribute('aria-pressed', String(st.on));
+  if (k === 'gas') gasBrandsShow(st.on);
   if (st.on) poiRefresh(k, true); else { st.items = []; st.at = null; poiDraw(); }
 };
+
+// '시설' 드롭다운: 열면 토글들이 위에서부터 차례로 나타난다(마지막까지 약 0.5초). 다 나타난 뒤엔 지연을 걷어 호버가 바로 반응하게
+const fac = $('fac');
+$('facBtn').onclick = () => {
+  const open = !fac.classList.contains('open');
+  $('facBtn').setAttribute('aria-expanded', String(open));
+  fac.classList.toggle('anim', open); fac.classList.toggle('open', open);
+  clearTimeout(fac.t); if (open) fac.t = setTimeout(() => fac.classList.remove('anim'), 600);
+  if (open && poiState.gas.on) gasBrandsShow(true);
+};
+
+// 주유소 상표: 주유소를 켜면 왼쪽으로 하나씩 나타난다. 기본은 SK에너지만. '전체'는 다 고르고, 다 골라져 있으면 '전체 해제'
+const GAS_BRANDS = [['SKE', 'SK'], ['GSC', 'GS'], ['HDO', '현대'], ['SOL', 'S-OIL'], ['RTE', '알뜰'], ['RTX', '고속도로 알뜰'],
+  ['NHO', '농협 알뜰'], ['E1G', 'E1'], ['SKG', 'SK가스'], ['ETC', '자가상표']];
+const gasBrands = new Set(['SKE']);
+const gb = $('gasBrands');
+gb.innerHTML = GAS_BRANDS.map(([c, n], j) => `<button class="tb" data-b="${c}" style="--j:${j}" aria-pressed="false" title="${esc(BRAND[c] || n)}">${esc(n)}</button>`).join('')
+  + `<button class="tb all" data-b="*" style="--j:${GAS_BRANDS.length}" aria-pressed="false">전체</button>`;
+function gasBrandsSync() {
+  const every = GAS_BRANDS.every(([c]) => gasBrands.has(c));
+  for (const b of gb.querySelectorAll('[data-b]')) {
+    if (b.dataset.b === '*') { b.textContent = every ? '전체 해제' : '전체'; b.setAttribute('aria-pressed', String(every)); }
+    else b.setAttribute('aria-pressed', String(gasBrands.has(b.dataset.b)));
+  }
+}
+function gasBrandsShow(on) {
+  gb.classList.toggle('anim', on); gb.classList.toggle('show', on);
+  clearTimeout(gb.t); if (on) gb.t = setTimeout(() => gb.classList.remove('anim'), 600);
+}
+gb.onclick = e => {
+  const b = e.target.closest('[data-b]'); if (!b) return;
+  const c = b.dataset.b;
+  if (c === '*') { if (GAS_BRANDS.every(([x]) => gasBrands.has(x))) gasBrands.clear(); else GAS_BRANDS.forEach(([x]) => gasBrands.add(x)); }
+  else if (gasBrands.has(c)) gasBrands.delete(c); else gasBrands.add(c);
+  gasBrandsSync(); poiDraw();
+};
+gasBrandsSync();
 setInterval(() => { for (const k of Object.keys(POI)) poiRefresh(k); }, 1500);
 
 // 등산로 토글: 화면 중심에 온 산 하나의 등산로만 그린다(줌 11부터). trails.bin(highways.bin과 같은 꼴, 산 순서)과
