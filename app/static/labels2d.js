@@ -1,7 +1,7 @@
 // 2D 지도(Leaflet)의 지명. 바탕은 글자 없는 자체 지도(/base)이고, 지명은 labelrules.js 규칙대로 골라 캔버스 한 장에 그린다.
 // 행정구역(시도·시군구·이웃 나라 고정 지명)은 /static/admin.json, 읍·면·리·동·도로·물 이름은 서버 /labels 타일(지금 줌과 같은
 // 단계, 최대 z14), 산은 명산 목록(/static/famous_peaks.json). 겹치면 순서(pri)가 앞선 것만 남긴다.
-import {tileItem, loadAdmin, famousAt, FONT, PEAK_ST, FAMOUS_ST} from './labelrules.js';
+import {tileItem, loadAdmin, famousAt, clickable, FONT, PEAK_ST, FAMOUS_ST} from './labelrules.js';
 
 const LAB_V = 3, MAX_Z = 14, INFLIGHT = 4, MAX_SHOWN = 220, ROAD_GAP = 250;
 
@@ -11,7 +11,7 @@ export function initLabels2d(map) {
   map.getContainer().appendChild(canvas);
   const ctx = canvas.getContext('2d');
   const tiles = new Map();
-  let admin = [], famous = [], inflight = 0, raf = 0, zooming = false;
+  let admin = [], famous = [], inflight = 0, raf = 0, zooming = false, hits = [];
 
   loadAdmin().then(l => { admin = l; draw(); });
   fetch('/static/famous_peaks.json?v=2').then(r => r.json()).then(j => {
@@ -68,6 +68,7 @@ export function initLabels2d(map) {
     cand.sort((a, b) => a.pri - b.pri);
     const boxes = [], roads = new Map();
     let shown = 0;
+    hits = [];
     for (const d of cand) {
       if (shown >= MAX_SHOWN) break;
       const p = map.latLngToContainerPoint([d.lat, d.lng]);
@@ -80,6 +81,7 @@ export function initLabels2d(map) {
       if (box[0] < 0 || box[1] < 0 || box[2] > size.x || box[3] > size.y) continue;   // 가장자리에서 잘리는 글자는 안 그린다
       if (boxes.some(o => box[0] < o[2] && box[2] > o[0] && box[1] < o[3] && box[3] > o[1])) continue;
       boxes.push(box); shown++;
+      if (clickable(d)) hits.push({box, lat: d.lat, lng: d.lng});
       if (d.kind === 'road') { if (!roads.has(d.n)) roads.set(d.n, []); roads.get(d.n).push(p); }
       if (mark) { ctx.fillStyle = color; ctx.beginPath(); ctx.moveTo(p.x, p.y - 7); ctx.lineTo(p.x - 4, p.y - 1); ctx.lineTo(p.x + 4, p.y - 1); ctx.fill(); }
       ctx.textAlign = 'center'; ctx.textBaseline = 'bottom'; ctx.lineJoin = 'round';
@@ -89,6 +91,10 @@ export function initLabels2d(map) {
     canvas.dataset.shown = shown;
   }
 
+  // 행정구역·산 이름을 누르면 그 자리가 화면 가운데로(캔버스는 마우스를 받지 않으므로 지도의 클릭에서 글자 상자를 찾는다)
+  const hitAt = pt => hits.find(h => pt.x >= h.box[0] - 2 && pt.x <= h.box[2] + 2 && pt.y >= h.box[1] - 2 && pt.y <= h.box[3] + 2);
+  map.on('click', e => { const h = canvas.style.display !== 'none' && hitAt(e.containerPoint); if (h) map.panTo([h.lat, h.lng]); });
+  map.on('mousemove', e => { map.getContainer().style.cursor = canvas.style.display !== 'none' && hitAt(e.containerPoint) ? 'pointer' : ''; });
   map.on('zoomstart', () => { zooming = true; draw(); });
   map.on('zoomend', () => { zooming = false; draw(); });
   map.on('move resize', draw);

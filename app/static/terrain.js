@@ -1,4 +1,4 @@
-import {tileItem, loadAdmin, famousAt, D3, FONT} from './labelrules.js';
+import {tileItem, loadAdmin, famousAt, clickable, D3, FONT} from './labelrules.js';
 // B안 자체 지형 엔진 (WebGL2 직접 호출, 라이브러리 없음). map3d.js와 같은 함수를 내보낸다.
 // B1 뼈대 + B2 쿼드트리: z6 뿌리에서 내려가며 프러스텀 컬링(평면 마스크)과 화소 오차 LOD로 타일을 고르고,
 // 공유 격자(치마 포함) 하나로 인스턴싱 1회 그리기. 텍스처 배열 256층이 GPU 타일 캐시(LRU 교체)다.
@@ -701,6 +701,9 @@ function pick(cx, cy) {   // 화면 좌표 거리로 가장 가까운 후보
     return [mx - S.cam.x, my - S.cam.y, (heightAt(mx, my) + LIFT_M) * S.zScale]; }};
   render();
 }
+function labelAt(x, y) {   // 그 화면 점에 그려진, 누를 수 있는 지명(행정구역·산)
+  return S?.lab.hits?.find(h => h.b.some(q => x >= q[0] - 2 && x <= q[2] + 2 && y >= q[1] - 2 && y <= q[3] + 2));
+}
 function closePopup() { S?.popup?.el.remove(); if (S) S.popup = null; }
 
 // --- 타일 ---
@@ -1026,9 +1029,9 @@ function draw(now) {
   S.prof = {upload: t1 - t0, camera: t2 - t1, select: t3 - t2, terrain: t4 - t3, overlays: t5 - t4, labels: t6 - t5, cpu: t6 - t0, gpu: S.gpuMs};
   S.frames++;
   // 바람이 켜져 있으면 늘 연달아 그리므로 조작 중(움직임·관성·확대 또는 0.3초 안 입력)인 프레임만 센다
-  const acting = S.anim || S.inertia || S.zoom || now - (S.inputAt ?? -1e9) < 300;
+  const acting = S.anim || S.pan || S.inertia || S.zoom || now - (S.inputAt ?? -1e9) < 300;
   if (!byWind && (!S.wind?.parts || acting)) pace(now, t6 - t0 + (S.gpuMs ?? 0));
-  if (S.uploads.length || S.anim || S.inertia || S.zoom || S.view.busy) render();   // 남은 올리기·움직임은 다음 프레임에
+  if (S.uploads.length || S.anim || S.pan || S.inertia || S.zoom || S.view.busy) render();   // 남은 올리기·움직임은 다음 프레임에
   else if (S.wind?.parts && !S.raf) { S.byWind = true; S.raf = requestAnimationFrame(draw); }   // 바람 연기만
   emit('render');
   S.zs = out.reduce((a, [, t]) => (a[t.z] = (a[t.z] || 0) + 1, a), {});   // 바탕을 실제로 가져온 단계별 개수
@@ -1275,6 +1278,7 @@ function drawLabels(out, eye) {
   cand.sort((a, b) => a.pri - b.pri);
   const boxes = [], far = S.cam.dist * (FOG[0] + FOG[1]) / 2, roads = new Map();   // 안개가 반을 넘는 곳의 지명은 없다
   let n = 0, budget = HIDE_PER_FRAME;
+  const hits = [];   // 누를 수 있는 글자(행정구역·산)의 화면 상자 → 누르면 그 자리가 가운데로
   const nearShown = Array(BANDS).fill(0);   // 띠마다 따로 센다
   for (const d of cand) {
     if (n >= LAB_MAX) break;
@@ -1309,6 +1313,7 @@ function drawLabels(out, eye) {
     if (d.hid) { d.why = 'hidden'; continue; }
     d.why = 'shown';
     boxes.push(...place.b); n++;
+    if (clickable(d)) hits.push({b: place.b, x: d.x, y: d.y});
     if (d.near) nearShown[d.band]++;
     if (d.w) { if (!roads.has(d.n)) roads.set(d.n, []); roads.get(d.n).push(s); }
     if (place.side) {
@@ -1317,7 +1322,7 @@ function drawLabels(out, eye) {
       ctx.drawImage(d.sprT.c, q[0], q[1], d.sprT.w, d.sprT.h);
     } else ctx.drawImage(sp.c, top[0], top[1], sp.w, sp.h);
   }
-  S.lab.shown = n; S.lab.near = nearShown.join('/');
+  S.lab.shown = n; S.lab.near = nearShown.join('/'); S.lab.hits = hits;
 }
 
 // 카메라 움직임: easeTo(측정용 회전)와 끌기 관성
@@ -1328,6 +1333,12 @@ function motion(now) {
     const k = Math.min(1, (now - a.t0) / a.dur);
     S.cam.az = a.from + (a.to - a.from) * a.ease(k);
     if (k >= 1) { S.anim = null; emit('moveend'); }   // 같은 프레임의 render·idle보다 먼저 (MapLibre 순서)
+  }
+  const pn = S.pan;   // 지명을 눌렀을 때: 그 자리로 중심을 부드럽게 옮긴다(기울기·방향·거리는 그대로)
+  if (pn) {
+    const k = Math.min(1, (now - pn.t0) / pn.dur), e = k < 0.5 ? 2 * k * k : 1 - (-2 * k + 2) ** 2 / 2;
+    S.cam.x = pn.x0 + (pn.x1 - pn.x0) * e; S.cam.y = pn.y0 + (pn.y1 - pn.y0) * e;
+    if (k >= 1) { S.pan = null; emit('moveend'); }
   }
   const z = S.zoom;   // 휠 확대·축소: 목표 거리로 지수적으로 다가가며, 커서 아래 지점이 제자리에 있게 중심을 옮긴다
   if (z) {
@@ -1397,12 +1408,15 @@ function bindInput(canvas) {
   // 마지막 조작 시각(바람이 켜져 있을 때 자동 낮추기는 조작 중인 프레임만 센다)
   for (const ev of ['pointerdown', 'pointermove', 'wheel']) canvas.addEventListener(ev, e => { if (S && (ev !== 'pointermove' || e.buttons)) S.inputAt = performance.now(); }, {passive: true});
   canvas.addEventListener('pointerdown', e => {
-    if (S) S.inertia = null;
+    if (S) { S.inertia = null; S.pan = null; }   // 끌기 시작하면 미끄러짐·지명 이동을 멈춘다
     drag = {x: e.clientX, y: e.clientY, sx: e.clientX, sy: e.clientY, rot: e.button === 2 || e.ctrlKey, vx: 0, vy: 0, t: performance.now()};
     canvas.setPointerCapture?.(e.pointerId);
   });
   canvas.addEventListener('pointermove', e => {
-    if (S) { const r = canvas.getBoundingClientRect(); S.mouse = [e.clientX - r.left, e.clientY - r.top]; if (!drag) prefetchSoon(); }   // 미리 받기: 휠 확대는 커서 쪽으로
+    if (S) {
+      const r = canvas.getBoundingClientRect(); S.mouse = [e.clientX - r.left, e.clientY - r.top];
+      if (!drag) { prefetchSoon(); canvas.style.cursor = labelAt(...S.mouse) ? 'pointer' : ''; }
+    }   // 미리 받기: 휠 확대는 커서 쪽으로
     if (!drag || !S) return;
     const dx = e.clientX - drag.x, dy = e.clientY - drag.y, cam = S.cam;
     drag.x = e.clientX; drag.y = e.clientY;
@@ -1419,8 +1433,9 @@ function bindInput(canvas) {
   });
   const up = e => {   // 거의 안 움직인 왼쪽 클릭은 후보 고르기
     if (drag && !drag.rot && e.type === 'pointerup' && Math.hypot(e.clientX - drag.sx, e.clientY - drag.sy) < 4) {
-      const r = canvas.getBoundingClientRect();
-      pick(e.clientX - r.left, e.clientY - r.top);
+      const r = canvas.getBoundingClientRect(), h = labelAt(e.clientX - r.left, e.clientY - r.top);
+      if (h) { S.inertia = null; S.pan = {x0: S.cam.x, y0: S.cam.y, x1: h.x, y1: h.y, t0: performance.now(), dur: 450}; render(); }
+      else pick(e.clientX - r.left, e.clientY - r.top);
     } else if (drag && !drag.rot && S && performance.now() - drag.t < 80 && Math.hypot(drag.vx, drag.vy) > 0) {
       S.inertia = {vx: drag.vx, vy: drag.vy, t: performance.now()};   // 놓기 직전까지 움직였으면 미끄러진다
       render();
@@ -1611,3 +1626,5 @@ export const windDebug = () => {
   return {A: {x: A.x - S.cam.x, y: A.y - S.cam.y, a: A.a, b: A.b, fx: A.fx, fy: A.fy}, center: project([A.x - S.cam.x, A.y - S.cam.y, 0]),
     parts: W.parts.slice(0, 40).map(p => { const w = windSample(F, p.x, p.y); return {q: +windQ(A, p.x, p.y).toFixed(2), n: p.n, scr: w && project([p.x - S.cam.x, p.y - S.cam.y, (w[2] + WIND_LIFT) * S.zScale]), hg: w && Math.round(w[2]), ht: Math.round(heightAt(p.x, p.y))}; })};
 };
+// 시험용: 지금 누를 수 있는 지명 상자(화면 px)와 그 자리(메르카토르), 카메라 중심
+export const labelHits = () => S && {cam: [S.cam.x, S.cam.y], hits: (S.lab.hits || []).map(h => ({b: h.b[h.b.length - 1], x: h.x, y: h.y}))};

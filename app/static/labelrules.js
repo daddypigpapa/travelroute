@@ -23,6 +23,10 @@ const ST = {   // [글자 크기 px, 굵기, 색]
 const PRI = {nk: 500, sido: 1000, sea: 1050, dokdo: 1100, nkc: 1500, jp: 1500, si: 2000, gun: 2200, gu: 2300, hgu: 2400,
   em: 3000, island: 4000, ri: 5000, dong: 6000, road: 7000, water: 7500, hamlet: 8000, other: 8500};
 
+// 누르면 그 자리가 화면 가운데로 오는 지명: 행정구역(시도·시군구·읍면동리, 이웃 나라 지명 포함)과 산. 도로·물·섬·마을 이름은 아니다
+const ADMIN_K = new Set(['sido', 'si', 'gun', 'gu', 'hgu', 'nk', 'nkc', 'jp', 'dokdo']), ADMIN_KIND = new Set(['em', 'ri', 'dong']);
+export const clickable = d => d.k === 'peak' || ADMIN_K.has(d.k) || ADMIN_KIND.has(d.kind);
+
 // admin.json 한 줄 → 지명. textAt(z): 그 줌에서 쓸 글자(줌에 따라 줄임 ↔ 정식)
 export function adminItem(d) {
   const t = d.t;
