@@ -36,7 +36,10 @@
   #map, #map3d { position: absolute; inset: 0; background: #aad3df; }
   #map3d { display: none; z-index: 1000; }
   #ctl { position: absolute; top: 10px; right: 10px; z-index: 1001; display: flex; gap: 4px; }
-  #ctl button, #ctl select { width: auto; margin: 0; padding: 4px 10px; }
+  #ctl button, #ctl select, #ctl2 button { width: auto; margin: 0; padding: 4px 10px; }
+  /* 둘째 줄: 생활안전지도(행정안전부) 시설. 오른쪽 끝은 확대·축소 단추 자리라 비운다 */
+  #ctl2 { position: absolute; top: 44px; right: 54px; z-index: 1001; display: flex; gap: 4px; align-items: center; }
+  #ctl2 .lbl { font-size: 12px; color: #555; background: rgba(255,255,255,.85); padding: 2px 6px; border-radius: 4px; }
   #hw[aria-pressed="true"] { background: #fce7ec; border-color: #c8385a; color: #9f1239; }
   #ring[aria-pressed="true"] { background: #fee2e2; border-color: #dc2626; color: #b91c1c; }
   .poi[aria-pressed="true"] { background: #f1f5f9; border-color: var(--c); color: var(--c); box-shadow: inset 0 -3px 0 var(--c); }
@@ -144,6 +147,7 @@
     <div id="topl"><button type="button" id="openTrip" aria-haspopup="dialog">목적지</button><button type="button" id="showOut" hidden>결과</button></div>
     <div id="ctl"><button id="hw" aria-pressed="true" title="3D에서 고속도로를 따로 또렷하게 (줌 10 이상)">고속도로</button><button id="ring" aria-pressed="false" title="시험용: 산 표시 반경 원 (줌 10 이상)">◎ 반경</button><button class="poi" id="poi-gas" style="--c:#dc2626" aria-pressed="false" title="주유소(오피넷, 줌 12부터, 반경 5km까지)">주유소</button><button class="poi" id="poi-cvs" style="--c:#16a34a" aria-pressed="false" title="편의점(생활안전지도 전국 5.5만 곳 내장, 줌 14부터)">편의점</button><button class="poi" id="poi-hanaro" style="--c:#b45309" aria-pressed="false" title="하나로마트(카카오, 줌 11부터)">하나로</button><button class="poi" id="poi-stay" style="--c:#7c3aed" aria-pressed="false" title="숙박(카카오 숙박 분류: 호텔·콘도·펜션·모텔 등, 줌 13부터)">숙박</button><button class="poi" id="poi-rest" style="--c:#0369a1" aria-pressed="false" title="고속도로 휴게소(한국도로공사 위치 172곳 줌 8부터, 나머지는 줌 10부터 카카오 실시간)">휴게소</button><button class="poi" id="poi-forest" style="--c:#0f766e" aria-pressed="false" title="자연휴양림·수목원(산림청 212곳, 줌 8부터)">휴양림</button><button id="trail" aria-pressed="false" title="등산로: 화면 중심에 온 산 하나(산림청 자료, 줌 11부터. 국립공원 일부는 빠져 있음)">등산로</button><button id="cont" aria-pressed="false" title="3D 등고선 (줌 12: 100m 간격, 500m마다 굵게. 줌에 따라 200·50·20m)">등고선</button><button id="wx" aria-pressed="false" title="화면 중심의 강수형태(기상청 단기 육상예보, 육상광역 구역)">날씨</button><button id="wind" aria-pressed="false" title="화면 중심의 바람(기상청 초단기실황). 연기 길이가 풍속">풍량</button><button id="to3d">3D</button>
       <select id="exag" title="고도 과장"><option>1.0</option><option selected>1.5</option><option>2.0</option></select></div>
+    <div id="ctl2"><span class="lbl">생활안전</span><button class="poi" id="poi-police" style="--c:#1d4ed8" aria-pressed="false" title="경찰서·지구대·파출소·치안센터(생활안전지도 2,995곳 내장, 줌 11부터)">경찰</button><button class="poi" id="poi-fire" style="--c:#ea580c" aria-pressed="false" title="소방서·119안전센터 등(생활안전지도 2,136곳 내장, 줌 11부터)">소방</button><button class="poi" id="poi-pharm" style="--c:#db2777" aria-pressed="false" title="약국(생활안전지도 2.5만 곳 내장, 오늘 영업시간, 줌 13부터)">약국</button><button class="poi" id="poi-npcourse" style="--c:#65a30d" aria-pressed="false" title="국립공원 탐방코스(생활안전지도 199개, 거리·시간·난이도, 줌 9부터)">탐방코스</button></div>
     <div id="zs"><span class="num" id="zsZoom"></span><span><div class="bar" id="zsBar"></div><span class="num" id="zsLen"></span></span></div></div>
   <div id="profile" hidden></div>
 </div>
@@ -343,27 +347,41 @@ $('to3d').onclick = () => app3d.on ? app3d.exit() : app3d.enter();
 // 그 줌보다 멀면 그리지 않는다(카카오는 한 번에 45곳까지라 편의점은 줌 14부터)
 const POI = {
   gas: {color: '#dc2626', minZoom: 12, maxR: 5},
-  cvs: {color: '#16a34a', minZoom: 14, maxR: 1e9, local: '/static/cvs.json?v=1'},   // 생활안전지도 편의점 전국(내장, scripts/build_cvs.py)
+  cvs: {color: '#16a34a', minZoom: 14, maxR: 1e9, local: '/static/cvs.json?v=2'},   // 생활안전지도 편의점 전국(내장, scripts/build_cvs.py)
   hanaro: {color: '#b45309', minZoom: 11, maxR: 20},
   stay: {color: '#7c3aed', minZoom: 13, maxR: 4},
   // 휴게소: 내장 목록(도로공사 좌표 172곳)은 줌 8부터, 거기 없는 곳(도로공사 위치 자료에 없는 곳·민자)은 줌 10부터 카카오 실시간으로 채운다(저장 안 함)
   rest: {color: '#0369a1', minZoom: 8, maxR: 1e9, local: '/static/restareas.json?v=3', live: {minZoom: 10, maxR: 60}},
-  forest: {color: '#0f766e', minZoom: 8, maxR: 1e9, local: '/static/forests.json?v=1'}};
+  forest: {color: '#0f766e', minZoom: 8, maxR: 1e9, local: '/static/forests.json?v=1'},
+  // 생활안전지도(행정안전부) 내장 자료: scripts/build_safemap.py
+  police: {color: '#1d4ed8', minZoom: 11, maxR: 1e9, local: '/static/police.json?v=1'},
+  fire: {color: '#ea580c', minZoom: 11, maxR: 1e9, local: '/static/fire.json?v=1'},
+  pharm: {color: '#db2777', minZoom: 13, maxR: 1e9, local: '/static/pharm.json?v=1'},
+  npcourse: {color: '#65a30d', minZoom: 9, maxR: 1e9, local: '/static/npcourse.json?v=1'}};
 const LOCAL = {};
 const poiCanvas = L.canvas({padding: 0.3});   // 시설 점은 캔버스 한 장에(서울 편의점처럼 수천 개여도 가볍게)
 let REST_BY_ID = null;   // 내장 휴게소 목록을 카카오 장소 ID로(실시간 결과에서 이미 있는 곳을 빼는 데)
 fetch('/static/restareas.json?v=3').then(r => r.json()).then(j => { REST_BY_ID = new Map(j.items.filter(i => i.id).map(i => [i.id, i])); });
 const R_MERC = 6378137;
 async function localIn(url, v, r) {
-  // 편의점(cvs.json)은 [x, y(웹 메르카토르), 이름, 주소] 줄이라 처음 한 번 위경도로 바꿔 둔다
+  // 생활안전지도 자료는 [x, y(웹 메르카토르), ...fields] 줄이라 처음 한 번 위경도와 이름 붙은 값으로 바꿔 둔다
   LOCAL[url] ??= fetch(url).then(x => x.json()).then(j => j.items.map(it => !Array.isArray(it) ? it
-    : {lat: (2 * Math.atan(Math.exp(it[1] / R_MERC)) - Math.PI / 2) * 180 / Math.PI, lng: it[0] / R_MERC * 180 / Math.PI, name: it[2], address: it[3]}));
+    : Object.assign({lat: (2 * Math.atan(Math.exp(it[1] / R_MERC)) - Math.PI / 2) * 180 / Math.PI, lng: it[0] / R_MERC * 180 / Math.PI},
+      Object.fromEntries((j.fields || ['name', 'address']).map((f, i) => [f, it[i + 2]])))));
   return (await LOCAL[url]).filter(it => kmBetween(v, it) <= r);
 }
 const BRAND = {SKE: 'SK에너지', GSC: 'GS칼텍스', HDO: 'HD현대오일뱅크', SOL: 'S-OIL', RTE: '자영 알뜰', RTX: '고속도로 알뜰', NHO: '농협 알뜰', ETC: '자가상표', E1G: 'E1', SKG: 'SK가스'};
 const FUEL = {B027: '휘발유', D047: '경유', K015: 'LPG'};
 const poiState = Object.fromEntries(Object.keys(POI).map(k => [k, {on: false, at: null, items: [], layer: L.layerGroup().addTo(map), busy: false}]));
 function poiHtml(k, it, fuel) {
+  const line = (...xs) => xs.filter(Boolean).map(esc).join(' · ');
+  if (k === 'police' || k === 'fire') return `<b>${esc(it.name)}</b> <span style="color:${POI[k].color}">${esc(it.kind)}</span><br><span style="color:#666">${esc(it.address)}</span>${it.tel ? '<br>' + esc(it.tel) : ''}`;
+  if (k === 'pharm') {   // 오늘(한국 시각) 영업시간: hours = 월|화|…|일|공휴일, 각 'HHMM-HHMM'
+    const d = (new Date(Date.now() + 9 * 3600e3).getUTCDay() + 6) % 7, h = (it.hours || '').split('|')[d] || '';
+    const f = t => t.length === 4 ? t.slice(0, 2) + ':' + t.slice(2) : t, today = h ? h.split('-').map(f).join('~') : '정보 없음';
+    return `<b>${esc(it.name)}</b><br>오늘 ${esc(today)}${it.tel ? ' · ' + esc(it.tel) : ''}<br><span style="color:#666">${esc(it.address)}</span>${it.note ? '<br><span style="color:#999">' + esc(it.note) + '</span>' : ''}`;
+  }
+  if (k === 'npcourse') return `<b>${esc(it.name)}</b> <span style="color:#65a30d">${esc(it.park)}</span><br>${esc(it.detail)}<br>${line(it.length, it.time, it.difficulty && '난이도 ' + it.difficulty, it.schedule)}${it.tel ? '<br><span style="color:#666">' + esc(it.tel) + '</span>' : ''}`;
   if (k === 'forest') return `<b>${link(it)}</b> <span style="color:#0f766e">${esc(it.owner)} ${esc(it.kind)}</span><br><span style="color:#666">${esc(it.address)}</span>${it.tel ? '<br>' + esc(it.tel) : ''}`;
   if (k === 'rest') return it.route ? `<b>${link({name: it.name + ' 휴게소', url: it.url})}</b><br>${esc(it.route)} · ${esc(it.type)}` : `<b>${link(it)}</b>`;
   if (k === 'gas') return `<b>${esc(it.name)}</b><br>${FUEL[fuel] || ''} ${it.price.toLocaleString()}원 · ${esc(BRAND[it.brand] || it.brand)}`;
