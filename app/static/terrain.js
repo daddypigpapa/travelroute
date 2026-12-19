@@ -401,8 +401,8 @@ function drawHighways() {
 // 영역 중심이 0.3R 넘게 옮겨지거나 영역 크기가 25% 넘게 바뀌면 다시 계산한다.
 // 연기 길이 = 그 자리 풍속: 꼬리는 WIND_T초 동안 지나온 자리이고, 화면 중심 깊이에서 1 m/s가 40px이 되게 빠르기를 맞춘다
 let WIND = null, WIND_WORKER = null;
-// 줄기 수는 풍속에 반비례(줄기가 길수록 적게)해서 화면을 덮는 양을 비슷하게 둔다: 2.5 m/s 이하 WIND_PARTS개(처음 600의 2/3)
-const WIND_N = 256, WIND_PARTS = 400, WIND_K = 20, WIND_T = 1.6, WIND_PX = 40, WIND_LIFT = 25;
+// 줄기 수는 풍속에 반비례(줄기가 길수록 적게)해서 화면을 덮는 양을 비슷하게 둔다: 2.5 m/s 이하 WIND_PARTS개(처음 600의 1/2)
+const WIND_N = 256, WIND_PARTS = 300, WIND_K = 20, WIND_T = 1.6, WIND_PX = 40, WIND_LIFT = 25;
 export function setWind(w) {   // {vec(불어오는 쪽, 도), wsd(m/s)} 또는 null
   WIND = w && w.vec != null && w.wsd != null ? w : null;
   if (!S) return;
