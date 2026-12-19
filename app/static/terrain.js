@@ -920,6 +920,7 @@ function camera() {
 
 function draw(now) {
   S.raf = 0;
+  const byWind = S.byWind; S.byWind = false;
   const t0 = performance.now();   // 올리기: 지난 프레임에 쓴 층은 건드리지 않게 frame을 올리기 전에
   for (let i = 0; S.uploads.length && (i === 0 || performance.now() - t0 < UPLOAD_MS); i++) upload(S.uploads.shift());
   const t1 = performance.now();
@@ -964,8 +965,11 @@ function draw(now) {
   const t6 = performance.now();
   S.prof = {upload: t1 - t0, camera: t2 - t1, select: t3 - t2, terrain: t4 - t3, overlays: t5 - t4, labels: t6 - t5, cpu: t6 - t0, gpu: S.gpuMs};
   S.frames++;
-  pace(now, t6 - t0 + (S.gpuMs ?? 0));
-  if (S.uploads.length || S.anim || S.inertia || S.zoom || S.view.busy || S.wind?.parts) render();   // 남은 올리기·움직임·바람 연기는 다음 프레임에
+  // 바람이 켜져 있으면 늘 연달아 그리므로 조작 중(움직임·관성·확대 또는 0.3초 안 입력)인 프레임만 센다
+  const acting = S.anim || S.inertia || S.zoom || now - (S.inputAt ?? -1e9) < 300;
+  if (!byWind && (!S.wind?.parts || acting)) pace(now, t6 - t0 + (S.gpuMs ?? 0));
+  if (S.uploads.length || S.anim || S.inertia || S.zoom || S.view.busy) render();   // 남은 올리기·움직임은 다음 프레임에
+  else if (S.wind?.parts && !S.raf) { S.byWind = true; S.raf = requestAnimationFrame(draw); }   // 바람 연기만
   emit('render');
   S.zs = out.reduce((a, [, t]) => (a[t.z] = (a[t.z] || 0) + 1, a), {});   // 바탕을 실제로 가져온 단계별 개수
   if (!S.firstDone && out.length && !need) {   // 필요한 세밀도의 타일(잎)이 모두 GPU에 올라간 첫 장면
@@ -973,7 +977,7 @@ function draw(now) {
     render();   // 지명은 다음 프레임부터 받고 그린다
   }
   if (!want.size && !S.inflight && !S.uploads.length) windIdle();
-  if (!S.raf && !want.size && !S.inflight && !S.uploads.length) { emit('idle'); prefetchSoon(); }
+  if ((!S.raf || S.byWind) && !want.size && !S.inflight && !S.uploads.length && !byWind) { emit('idle'); prefetchSoon(); }   // 바람 연기만 그리는 동안은 멈춘 것으로(한 번만)
 }
 
 // 미리 받기(서버): 화면이 멈추면 중심·반경·줌을 서버에 알려, 확대·이동할 둘레의 벡터 타일을 서버가 뒤에서 받아 두게 한다.
@@ -1323,11 +1327,15 @@ function emit(type, e = {}) {
   for (const f of [...(S?.ev[type] || [])]) f({type, ...e});
 }
 
-const render = () => { if (S && !S.raf) S.raf = requestAnimationFrame(draw); };
+// byWind: 다음 프레임을 바람 연기만 위해 그린다(다른 까닭으로 render()를 부르면 지워진다). 자동 낮추기(pace)는 그런 프레임을
+// 세지 않는다: 바람이 켜져 있으면 늘 연달아 그리므로, 타일을 받는 무거운 첫 프레임들까지 '움직이는 중'으로 세어 화질을 낮췄다
+const render = () => { if (S) { S.byWind = false; if (!S.raf) S.raf = requestAnimationFrame(draw); } };
 
 function bindInput(canvas) {
   let drag = null;
   canvas.addEventListener('contextmenu', e => e.preventDefault());
+  // 마지막 조작 시각(바람이 켜져 있을 때 자동 낮추기는 조작 중인 프레임만 센다)
+  for (const ev of ['pointerdown', 'pointermove', 'wheel']) canvas.addEventListener(ev, e => { if (S && (ev !== 'pointermove' || e.buttons)) S.inputAt = performance.now(); }, {passive: true});
   canvas.addEventListener('pointerdown', e => {
     if (S) S.inertia = null;
     drag = {x: e.clientX, y: e.clientY, sx: e.clientX, sy: e.clientY, rot: e.button === 2 || e.ctrlKey, vx: 0, vy: 0, t: performance.now()};
