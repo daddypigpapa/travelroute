@@ -840,9 +840,11 @@ const ROAD_GAP = 250;   // 같은 도로명은 화면에서 이만큼(px) 떨어
 export const radiusKm = z => z < 10 ? 0 : 40 / 2 ** [10.9, 11.9, 12.8, 13.8, 14.8, 15.8, 16.8, 17.8, 18.8].filter(t => z >= t).length;
 // 3D 포커스 영역: 포커스 원(반경 R)의 아래(카메라 쪽) 끝에서 안으로 접하고 지름이 1.5배인 원(앞 끝 2R, 뒤 끝 -R).
 // 기울기 45° 넘게는 앞뒤(화면 세로)로 긴 타원: 45°일 때 그 원의 앞·뒤 끝이 놓이던 화면 높이를 그대로 두고(그 화면 줄이
-// 지금 기울기에서 땅에 닿는 곳이 타원의 앞·뒤 끝), 이심률은 45°에서 0, 최대 기울기(75°)에서 ECC_MAX로 곧게 는다.
+// 지금 기울기에서 땅에 닿는 곳이 타원의 앞·뒤 끝). 앞 끝은 TOP_MAX(65°)까지만 따라가고 그 뒤로는 65° 때 땅 거리에 둔다.
+// 옆(짧은 반지름)은 45°~50° 이심률이 0에서 곧게 늘고(75°에서 ECC_MAX 비율), 50°(SIDE0)부터는 타원 중심 높이에서
+// 화면 좌우 끝이 닿는 땅까지(긴 반지름을 넘지 않게).
 // 반환: R 긴 반지름 km, a·b 긴·짧은 반지름과 off 중심을 앞으로 민 거리(메르카토르 m), 중심 x·y와 위경도, 앞쪽 단위 벡터 fx·fy
-const TILT0 = 45 * Math.PI / 180, ECC_MAX = 0.8;
+const TILT0 = 45 * Math.PI / 180, TOP_MAX = 65 * Math.PI / 180, SIDE0 = 50 * Math.PI / 180, ECC_MAX = 0.8;
 function focus3d(R) {
   const lat0 = toLatLng(S.cam.x, S.cam.y)[0], m = 1000 / Math.cos(lat0 * Math.PI / 180);
   const D = S.cam.dist, p = S.cam.pitch, fx = Math.sin(S.cam.az), fy = Math.cos(S.cam.az);
@@ -850,12 +852,17 @@ function focus3d(R) {
   if (p > TILT0) {
     // 땅 위 앞쪽 거리 s인 점의 화면 높이(시선 기준 tan) = s·cos p / (s·sin p + D). 거꾸로 화면 높이 t → s
     const ty = s => s * Math.cos(TILT0) / (s * Math.sin(TILT0) + D), smax = (FOG[0] + FOG[1]) / 2 * D;   // 앞 끝은 지명이 보이는 거리(안개 반)까지
-    const back = t => { const d = Math.cos(p) - t * Math.sin(p); return d > 1e-6 ? Math.min(smax, t * D / d) : smax; };
+    const back = (t, q = p) => { const d = Math.cos(q) - t * Math.sin(q); return d > 1e-6 ? Math.min(smax, t * D / d) : smax; };
     if (sn * Math.sin(TILT0) + D > 0.05 * D) sn = back(ty(sn));   // 45°에서 카메라 뒤인 뒤 끝(바깥 띠)은 그대로
-    sf = back(ty(sf));
+    sf = back(ty(sf), Math.min(p, TOP_MAX));
     e = ECC_MAX * Math.min(1, (p - TILT0) / (MAX_PITCH - TILT0));
   }
-  const a = (sf - sn) / 2, off = (sf + sn) / 2, b = a * Math.sqrt(1 - e * e);
+  const a = (sf - sn) / 2, off = (sf + sn) / 2;
+  let b = a * Math.sqrt(1 - e * e);
+  if (p >= SIDE0) {   // 타원 중심(앞으로 off)의 시선 깊이 × 가로 반시야 tan = 화면 좌우 끝까지의 땅 거리
+    const tanH = Math.tan(FOV / 2) * S.canvas.clientWidth / S.canvas.clientHeight;
+    b = Math.min(a, tanH * (off * Math.sin(p) + D));
+  }
   const x = S.cam.x + off * fx, y = S.cam.y + off * fy, [lat, lng] = toLatLng(x, y);
   return {R: a / m, a, b, x, y, lat, lng, off, m, fx, fy};
 }
