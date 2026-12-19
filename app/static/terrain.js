@@ -842,12 +842,10 @@ export const radiusKm = z => z < 10 ? 0 : 40 / 2 ** [10.9, 11.9, 12.8, 13.8, 14.
 // 기울기 45° 넘게는 앞뒤(화면 세로)로 긴 타원: 45°일 때 그 원의 앞·뒤 끝이 놓이던 화면 높이를 그대로 두고(그 화면 줄이
 // 지금 기울기에서 땅에 닿는 곳이 타원의 앞·뒤 끝). 앞 끝은 TOP_MAX(65°)까지만 따라가고 그 뒤로는 65° 때 땅 거리에 둔다.
 // 옆(짧은 반지름)은 45°~50° 이심률이 0에서 곧게 늘고(75°에서 ECC_MAX 비율), 50°(SIDE0)부터는 타원 중심 높이에서
-// 화면 좌우 끝이 닿는 땅까지(긴 반지름을 넘지 않게).
+// 화면 좌우 끝이 닿는 땅까지(긴 반지름을 넘지 않게). 그리고 50° 넘게는 화면에 보이는 부분이 50°일 때의 화면 좌우 여백 안에 들게 줄인다.
 // 반환: R 긴 반지름 km, a·b 긴·짧은 반지름과 off 중심을 앞으로 민 거리(메르카토르 m), 중심 x·y와 위경도, 앞쪽 단위 벡터 fx·fy
 const TILT0 = 45 * Math.PI / 180, TOP_MAX = 65 * Math.PI / 180, SIDE0 = 50 * Math.PI / 180, ECC_MAX = 0.8;
-function focus3d(R) {
-  const lat0 = toLatLng(S.cam.x, S.cam.y)[0], m = 1000 / Math.cos(lat0 * Math.PI / 180);
-  const D = S.cam.dist, p = S.cam.pitch, fx = Math.sin(S.cam.az), fy = Math.cos(S.cam.az);
+function focusShape(R, m, D, p) {   // 기울기 p에서 포커스 영역의 앞뒤 끝(sn, sf)과 반지름 a·b(메르카토르 m). 좌우 가두기 전
   let sn = -R * m, sf = 2 * R * m, e = 0;   // 원의 뒤 끝 -R, 앞 끝 2R(화면 중심에서 앞으로 잰 거리)
   if (p > TILT0) {
     // 땅 위 앞쪽 거리 s인 점의 화면 높이(시선 기준 tan) = s·cos p / (s·sin p + D). 거꾸로 화면 높이 t → s
@@ -859,9 +857,29 @@ function focus3d(R) {
   }
   const a = (sf - sn) / 2, off = (sf + sn) / 2;
   let b = a * Math.sqrt(1 - e * e);
-  if (p >= SIDE0) {   // 타원 중심(앞으로 off)의 시선 깊이 × 가로 반시야 tan = 화면 좌우 끝까지의 땅 거리
-    const tanH = Math.tan(FOV / 2) * S.canvas.clientWidth / S.canvas.clientHeight;
-    b = Math.min(a, tanH * (off * Math.sin(p) + D));
+  if (p >= SIDE0) b = Math.min(a, tanH() * (off * Math.sin(p) + D));   // 타원 중심 깊이에서 화면 좌우 끝까지의 땅 거리
+  return {a, b, off};
+}
+const tanH = () => Math.tan(FOV / 2) * S.canvas.clientWidth / S.canvas.clientHeight;
+// 타원(짧은 반지름 1)의 화면에 보이는 부분이 화면 가로로 가장 멀리 나가는 곳(가로 반시야 tan 단위, 1이면 화면 끝)
+function sideReach(a, off, D, p) {
+  const th = Math.tan(FOV / 2), sp = Math.sin(p), cp = Math.cos(p);
+  let best = 0;
+  for (let i = 1; i < 48; i++) {
+    const t = i / 48 * Math.PI, u = off + a * Math.cos(t), depth = u * sp + D;
+    if (depth < 0.05 * D || Math.abs(u * cp / depth) > th) continue;   // 카메라 뒤·화면 위아래 밖은 안 본다
+    best = Math.max(best, Math.sin(t) / (tanH() * depth));
+  }
+  return best;
+}
+function focus3d(R) {
+  const lat0 = toLatLng(S.cam.x, S.cam.y)[0], m = 1000 / Math.cos(lat0 * Math.PI / 180);
+  const D = S.cam.dist, p = S.cam.pitch, fx = Math.sin(S.cam.az), fy = Math.cos(S.cam.az);
+  const sh = focusShape(R, m, D, p), {a, off} = sh;
+  let b = sh.b;
+  if (p > SIDE0) {   // 좌우 가두기: 50°일 때 타원이 화면 가로로 나가던 정도(여백)를 넘지 않게 짧은 반지름을 줄인다
+    const f50 = focusShape(R, m, D, SIDE0), reach = sideReach(a, off, D, p);
+    if (reach > 0) b = Math.min(b, f50.b * sideReach(f50.a, f50.off, D, SIDE0) / reach);
   }
   const x = S.cam.x + off * fx, y = S.cam.y + off * fy, [lat, lng] = toLatLng(x, y);
   return {R: a / m, a, b, x, y, lat, lng, off, m, fx, fy};
