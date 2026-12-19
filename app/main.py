@@ -29,6 +29,7 @@ TILE_MAX_AGE = 30 * 86400        # 30일 지나면 새로 받는다(받기 실�
 async def _lifespan(app):
     # B안 3D가 첫 장면에 쓰는 고도 범위표를 미리 만들어 둔다(처음 한 번 약 8초, 뒤로는 새 타일만)
     threading.Thread(target=dem.ranges, daemon=True).start()
+    threading.Thread(target=providers._kakao_client, daemon=True).start()   # 카카오 첫 연결(인증서 확인)을 미리: 첫 시설 조회가 느리지 않게. API 호출 아님
     # 3D 바탕 그리기는 타일당 0.03~0.3초 CPU라, 한 프로세스(GIL)에서는 확대 한 번에 필요한 수십 장이 줄을 서고
     # 고도·지명 요청까지 뒤로 밀린다(원자료를 내장해 받기 시간이 없어지자 드러났다). 그래서 여러 프로세스에서 그린다
     global _render_pool
@@ -244,8 +245,10 @@ def _peaks_near(lat, lng, r, n):
     return labels.peaks_near(lat, lng, r, n, ofm_pbf)
 
 
-# 시설 토글(주유소·편의점·하나로마트): 화면 중심과 반경(km) 안. 같은 칸·반경은 5분 동안 서버가 보관한다
-POI_KINDS = {"gas": "주유소", "cvs": "편의점", "hanaro": "하나로마트", "stay": "숙박"}
+# 시설 토글(주유소·편의점·하나로마트·숙박): 화면 중심과 반경(km) 안.
+# 카카오 로컬 API 결과는 실시간 호출로만 쓸 수 있고 임시 저장도 허용되지 않는다(카카오 데브톡 답변, 2026-08·10) → 보관하지 않는다.
+# 주유소(오피넷, 공공 자료)만 같은 칸·반경을 5분 동안 서버가 보관한다
+POI_KINDS = {"gas": "주유소", "cvs": "편의점", "hanaro": "하나로마트", "stay": "숙박", "rest": "휴게소"}
 _poi_cache, _poi_lock = {}, threading.Lock()
 
 
@@ -253,31 +256,44 @@ _poi_cache, _poi_lock = {}, threading.Lock()
 def api_poi(kind: str, lat: float, lng: float, r: float = 3, fuel: str = "B027"):
     if kind not in POI_KINDS:
         raise HTTPException(400, "알 수 없는 시설")
-    r = max(0.2, min(r, 20.0))
-    g = 0.01 if r >= 2 else 0.002   # 묻는 중심을 격자에 맞춰 캐시가 맞게
-    lat, lng = round(lat / g) * g, round(lng / g) * g
-    key = (kind, round(lat, 4), round(lng, 4), round(r, 1), fuel)
-    with _poi_lock:
-        hit = _poi_cache.get(key)
-        if hit and time.time() - hit[0] < 300:
-            return hit[1]
-    if kind == "gas":   # 오피넷은 반경 5km까지
-        items = [{**o, "id": o["id"]} for o in providers.gas_stations((lng, lat), int(min(r, 5) * 1000), fuel)]
+    r = max(0.2, min(r, 60.0 if kind == "rest" else 20.0))
+    if kind == "gas":   # 오피넷은 반경 5km까지. 묻는 중심을 격자에 맞춰 보관한 결과가 맞게
+        g = 0.01 if r >= 2 else 0.002
+        lat, lng = round(lat / g) * g, round(lng / g) * g
+        key = (kind, round(lat, 4), round(lng, 4), round(r, 1), fuel)
+        with _poi_lock:
+            hit = _poi_cache.get(key)
+            if hit and time.time() - hit[0] < 300:
+                return hit[1]
+        items = providers.gas_stations((lng, lat), int(min(r, 5) * 1000), fuel)
+        out = {"kind": kind, "lat": lat, "lng": lng, "r": r, "items": items}
+        with _poi_lock:
+            if len(_poi_cache) > 500:
+                _poi_cache.clear()
+            _poi_cache[key] = (time.time(), out)
+        return out
+    dy, dx = r / 111.0, r / (111.0 * math.cos(math.radians(lat)))
+    rect = (lng - dx, lat - dy, lng + dx, lat + dy)
+    if kind == "rest":   # 고속도로 휴게소: 한 번에 45곳까지라 넓으면 칸(최대 3×3)으로 나눠 묻는다
+        k = min(3, max(1, math.ceil(r / 25)))
+        subs = [(rect[0] + (rect[2] - rect[0]) * i / k, rect[1] + (rect[3] - rect[1]) * j / k,
+                 rect[0] + (rect[2] - rect[0]) * (i + 1) / k, rect[1] + (rect[3] - rect[1]) * (j + 1) / k)
+                for i in range(k) for j in range(k)]
+        with ThreadPoolExecutor(max_workers=len(subs)) as ex:   # 칸들을 동시에(차례로 묻으면 9칸에 약 10초)
+            parts = list(ex.map(lambda sub: providers.places_rect(sub, query="고속도로휴게소"), subs))
+        seen, items = set(), []
+        for p in (p for part in parts for p in part):
+            if p["category"].endswith("고속도로휴게소") and p["id"] not in seen:
+                seen.add(p["id"])
+                items.append(p)
+        return {"kind": kind, "lat": lat, "lng": lng, "r": r, "items": items}
+    if kind == "cvs":
+        items = providers.places_rect(rect, category="CS2")
+    elif kind == "stay":   # 카카오 숙박(AD5): 호텔·콘도·펜션·모텔 등
+        items = providers.places_rect(rect, category="AD5")
     else:
-        dy, dx = r / 111.0, r / (111.0 * math.cos(math.radians(lat)))
-        rect = (lng - dx, lat - dy, lng + dx, lat + dy)
-        if kind == "cvs":
-            items = providers.places_rect(rect, category="CS2")
-        elif kind == "stay":   # 카카오 숙박(AD5): 호텔·콘도·펜션·모텔 등
-            items = providers.places_rect(rect, category="AD5")
-        else:
-            items = [p for p in providers.places_rect(rect, query="하나로마트") if "하나로" in p["name"]]
-    out = {"kind": kind, "lat": lat, "lng": lng, "r": r, "items": items}
-    with _poi_lock:
-        if len(_poi_cache) > 500:
-            _poi_cache.clear()
-        _poi_cache[key] = (time.time(), out)
-    return out
+        items = [p for p in providers.places_rect(rect, query="하나로마트") if "하나로" in p["name"]]
+    return {"kind": kind, "lat": lat, "lng": lng, "r": r, "items": items}
 
 
 @app.get("/api/weather")

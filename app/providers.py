@@ -3,6 +3,7 @@
 from pathlib import Path
 
 import ssl
+import threading
 
 import httpx
 
@@ -102,6 +103,23 @@ def places(pt, radius_m, category, query=""):
             for d in r.json()["documents"]]
 
 
+_KC, _KC_LOCK = None, threading.Lock()
+
+
+def _kakao_client():
+    """연결을 다시 쓰는 카카오 클라이언트(호출마다 TLS 연결을 새로 맺지 않게). 여러 스레드가 함께 써도 된다"""
+    global _KC
+    with _KC_LOCK:
+        if _KC is None:
+            c = httpx.Client(verify=_VERIFY, limits=httpx.Limits(max_connections=20, max_keepalive_connections=20))
+            try:   # 첫 연결을 혼자 먼저 맺는다: 처음부터 여러 스레드가 동시에 맺으면 인증서 확인이 서로 막혀 20초 넘게 걸린다(API 호출 아님)
+                c.head("https://dapi.kakao.com/", timeout=5)
+            except httpx.HTTPError:
+                pass
+            _KC = c
+    return _KC
+
+
 def places_rect(rect, category="", query="", pages=3):
     """카카오 로컬: 사각형(rect = 서경, 남위, 동경, 북위) 안 장소. 한 쪽 15개씩 최대 pages쪽(카카오 상한 45개)."""
     url = "https://dapi.kakao.com/v2/local/search/" + ("keyword.json" if query else "category.json")
@@ -112,7 +130,7 @@ def places_rect(rect, category="", query="", pages=3):
             params["query"] = query
         if category:
             params["category_group_code"] = category
-        r = httpx.get(url, params=params, headers=_kakao_headers(), timeout=10, verify=_VERIFY)
+        r = _kakao_client().get(url, params=params, headers=_kakao_headers(), timeout=10)
         r.raise_for_status()
         j = r.json()
         for d in j["documents"]:

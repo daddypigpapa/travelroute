@@ -4,7 +4,7 @@ from fastapi import HTTPException
 from app import main, providers
 
 
-def test_poi_hanaro_filters_and_caches(monkeypatch):
+def test_poi_hanaro_filters_and_never_caches(monkeypatch):
     calls = []
 
     def fake_rect(rect, category="", query="", pages=3):
@@ -19,8 +19,8 @@ def test_poi_hanaro_filters_and_caches(monkeypatch):
     assert calls[0][2] == "하나로마트"
     w, s, e, n = calls[0][0]
     assert w < 128.896 < e and s < 37.7547 < n
-    main.api_poi("hanaro", 37.7548, 128.8961, 10)   # 같은 격자 칸이면 다시 묻지 않는다
-    assert len(calls) == 1
+    main.api_poi("hanaro", 37.7548, 128.8961, 10)   # 카카오 결과는 보관하지 않는다(실시간 호출만): 다시 묻는다
+    assert len(calls) == 2
 
 
 def test_poi_gas_radius_capped(monkeypatch):
@@ -38,3 +38,12 @@ def test_poi_gas_radius_capped(monkeypatch):
 def test_poi_unknown_kind():
     with pytest.raises(HTTPException):
         main.api_poi("bank", 37.0, 127.0)
+
+
+def test_poi_gas_cached(monkeypatch):
+    n = []
+    monkeypatch.setattr(providers, "gas_stations", lambda pt, r, f: n.append(1) or [])
+    main._poi_cache.clear()
+    main.api_poi("gas", 37.0, 127.0, 3)
+    main.api_poi("gas", 37.0001, 127.0001, 3)   # 오피넷(공공 자료)은 같은 칸이면 5분 보관
+    assert len(n) == 1

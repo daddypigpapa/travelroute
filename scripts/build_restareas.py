@@ -1,4 +1,7 @@
-"""한국도로공사 휴게소 현황 CSV(휴게소명·노선·유형, 좌표 없음)에 카카오 키워드 검색으로 좌표를 붙여 app/static/restareas.json을 만든다.
+"""한국도로공사 휴게소 현황 CSV(휴게소명·노선·유형, 좌표 없음)에 카카오 장소 ID·URL을 붙여 app/static/restareas.json을 만든다.
+
+카카오 로컬 API 결과는 장소 ID·URL만 저장할 수 있다(좌표·주소·이름은 저장 불가, 카카오 데브톡 답변 2026-10).
+그래서 좌표는 넣지 않는다. 화면에서는 보이는 범위의 휴게소를 카카오에서 실시간으로 받아 ID로 이 목록과 맞춘다.
 
 사용: python scripts/build_restareas.py data/restarea/restarea.csv
 휴게소명 '강릉(인천)' → 카카오 '강릉휴게소' 결과 중 분류에 '휴게소'가 있고 이름에 '인천'(방향)이 든 곳.
@@ -50,9 +53,8 @@ def main(path):
             miss.append(r["휴게소명"])
             continue
         out.append({"name": r["휴게소명"].strip(), "route": r["노선명"].strip(), "type": r["유형"].strip(),
-                    "lat": round(float(d["y"]), 6), "lng": round(float(d["x"]), 6),
-                    "place": d["place_name"], "url": d["place_url"]})
-    OUT.write_text(json.dumps({"source": "한국도로공사_휴게소 현황(공공데이터포털 15164198) + 카카오 좌표",
+                    "id": d["id"], "url": d["place_url"]})
+    OUT.write_text(json.dumps({"source": "한국도로공사_휴게소 현황(공공데이터포털 15164198) + 카카오 장소 ID·URL(저장 허용 항목). 좌표는 저장하지 않는다",
                                "items": out}, ensure_ascii=False, separators=(",", ":")), encoding="utf-8")
     print(f"{len(out)}/{len(rows)}곳 좌표, 못 찾음 {len(miss)}: {miss}")
 
