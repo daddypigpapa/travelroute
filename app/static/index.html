@@ -274,7 +274,7 @@ const app3d = window.app3d = {m3d: null, on: false,
     app3d.m3d.setRadiusCircle?.(ringOn); app3d.m3d.setHighways?.(hwOn); app3d.m3d.setContours?.(contOn); app3d.m3d.setTrails?.(trailSel?.d); drawRing2d();
     await app3d.m3d.enter({container: $('map3d'), center: o.center || [c.lat, c.lng], zoom: o.zoom ?? map.getZoom(),
       plan, markers: planMarkers(plan), exaggeration: Number($('exag').value)});
-    windShow(); poiDraw(); trailDraw();
+    windShow(); poiDraw(); trailDraw(); skyRefresh(true);
   },
   exit() {
     if (!app3d.on) return null;
@@ -591,6 +591,23 @@ async function windShow() {
 }
 setInterval(() => { if (wx.on) wxRefresh('wx'); if (wx.windOn) wxRefresh('wind'); }, 1500);
 $('exag').onchange = () => app3d.m3d?.setExaggeration(Number($('exag').value));
+// 3D 하늘: 포커스 지역(3D 화면 중심)의 날씨(기상청 단기 육상예보: 하늘 상태·강수형태)로 하늘·구름·안개색을 정한다.
+// 날씨 토글과 상관없이 3D면 늘. 중심이 5km 넘게 옮겨지거나 10분이 지나면 다시 묻는다(서버가 30분 보관). ?wx=, ?sky=DB01~04 는 시험용
+const skyForce = new URLSearchParams(location.search).get('sky');
+let skyAt = null;
+async function skyRefresh(force = false) {
+  if (!app3d.on || !app3d.m3d?.setSky) return;
+  const v = poiView();
+  if (!force && skyAt && kmBetween(skyAt, v) < 5 && Date.now() - skyAt.t < 600000) return;
+  skyAt = {lat: v.lat, lng: v.lng, t: Date.now()};
+  try {
+    const d = await (await fetch(`/api/weather?lat=${v.lat.toFixed(4)}&lng=${v.lng.toFixed(4)}`)).json();
+    const prep = wxForce ? Number(Object.keys(WX_KIND).find(k => WX_KIND[k] === wxForce) || 0) : d.prep;
+    app3d.m3d?.setSky?.({sky: skyForce || d.sky, prep, wf: d.wf, region: d.region_name});
+  } catch (e) { skyAt = null; console.warn('하늘 날씨 실패', e); }
+}
+setInterval(skyRefresh, 2000);
+
 if (new URLSearchParams(location.search).get('debug') === '1') import('/static/debug.js');
 
 // 목적지 모달과 결과 창

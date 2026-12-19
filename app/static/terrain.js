@@ -73,6 +73,7 @@ float farK(vec2 p) {
 const FS = `#version 300 es
 precision highp float; precision highp sampler2DArray;
 uniform sampler2DArray uElev, uBase; uniform float uZ; uniform vec2 uFog;
+uniform vec3 uFogC; uniform float uLit;   // 안개색(= 하늘 지평선 색), 지형 밝기(밤·흐림에 어둡게)
 uniform vec2 uCont;   // 등고선: 간격(m, 0이면 끔), 계곡선은 몇 줄마다
 in vec3 vUV; in vec2 vT; in float vSize; in vec2 vP; in float vD; flat in vec4 vElev; out vec4 o;
 ${FAR}
@@ -105,7 +106,7 @@ void main() {
     }
   }
   // 대기 원근(안개): 눈에서 uFog.x부터 uFog.y까지 하늘색으로. 낮게 기울이면 지평선 쪽 땅이 하늘로 사라진다
-  o = vec4(mix(c * (0.45 + 0.75 * l), vec3(0.84, 0.90, 0.93), smoothstep(uFog.x, uFog.y, vD)), 1.0);
+  o = vec4(mix(c * (0.45 + 0.75 * l) * uLit, uFogC, smoothstep(uFog.x, uFog.y, vD)), 1.0);
 }`;
 
 // 경로 띠: 점마다 정점 2개(양옆). 앞뒤 점의 화면 방향으로 법선을 구해 화소 단위로 벌린다
@@ -146,6 +147,42 @@ precision mediump float; in vec4 vCol, vEdge; out vec4 o;
 void main() { float r = length(gl_PointCoord - 0.5) * 2.0; if (r > 1.0) discard; o = r > 0.62 ? vEdge : vCol; }`;
 // 바람 연기 띠: 정점은 카메라 기준 좌표(높이까지 GL 단위), aAS = (불투명도, 띠 옆 -1~1). 가장자리로 갈수록 옅게.
 // 지형 그물이 실제 높이보다 거칠어 띠가 묻히지 않게 눈 쪽으로 조금 당긴다(고속도로와 같은 방식)
+// 하늘: 화면 화소마다 시선 방향을 구해 높이(dir.z)로 지평선색 → 천정색, 해 둘레 빛, 노을(해 쪽 지평선), 구름(눈 위 3km 평면에
+// 비친 잡음, 양 = 구름 덮임), 맑은 밤엔 별. 색·구름 양은 포커스 지역 날씨(setSky)와 해 높이로 JS가 정한다
+const VS_SKY = `#version 300 es
+layout(location=0) in vec2 aP; out vec2 vN;
+void main() { vN = aP; gl_Position = vec4(aP, 0.0, 1.0); }`;
+const FS_SKY = `#version 300 es
+precision highp float;
+uniform vec3 uF, uR, uU, uZen, uHor, uSun, uSunC, uCCol; uniform vec2 uTan, uOff; uniform float uTw, uCloud, uNight;
+in vec2 vN; out vec4 o;
+float hash(vec2 p) { p = fract(p * vec2(123.34, 456.21)); p += dot(p, p + 45.32); return fract(p.x * p.y); }
+float noise(vec2 p) { vec2 i = floor(p), f = fract(p); f = f * f * (3.0 - 2.0 * f);
+  return mix(mix(hash(i), hash(i + vec2(1, 0)), f.x), mix(hash(i + vec2(0, 1)), hash(i + vec2(1, 1)), f.x), f.y); }
+float fbm(vec2 p) { float v = 0.0, a = 0.5; for (int i = 0; i < 5; i++) { v += a * noise(p); p = p * 2.03 + 17.1; a *= 0.5; } return v; }
+void main() {
+  vec3 d = normalize(uF + uR * vN.x * uTan.x + uU * vN.y * uTan.y);
+  float h = max(d.z, 0.0);
+  vec3 c = mix(uHor, uZen, pow(h, 0.5));
+  vec2 sh = normalize(uSun.xy + 1e-6), dh = normalize(d.xy + 1e-6);
+  float toward = max(dot(sh, dh), 0.0);
+  c = mix(c, vec3(0.98, 0.58, 0.36), uTw * pow(toward, 3.0) * exp(-h * 6.0) * (1.0 - 0.8 * uCloud));   // 노을: 해 쪽 지평선
+  float sd = max(dot(d, uSun), 0.0);
+  c += uSunC * (pow(sd, 900.0) * 3.0 + pow(sd, 18.0) * 0.22) * (1.0 - 0.9 * uCloud) * step(-0.02, uSun.z);
+  if (uNight > 0.0 && d.z > 0.0) {   // 별(맑을수록)
+    vec2 g = floor(vec2(atan(d.y, d.x) * 300.0, d.z * 300.0));
+    float s = step(0.997, hash(g)) * uNight * (1.0 - uCloud) * smoothstep(0.02, 0.2, d.z);
+    c += vec3(s * 0.8);
+  }
+  if (d.z > 0.002) {   // 구름 평면까지 거리는 지평선 쪽에서 120km로 끊어 무늬가 잘게 뭉개지지 않게
+    vec2 p = uOff + d.xy / max(d.z, 0.025) * 3000.0 / 9000.0;
+    float n = fbm(p) * 0.85 + fbm(p * 3.1) * 0.15;
+    float cov = smoothstep(1.0 - uCloud - 0.05, 1.0 - uCloud + 0.25, n) * smoothstep(0.002, 0.03, d.z);
+    vec3 cc = uCCol * (0.82 + 0.3 * n);
+    c = mix(c, cc, cov * 0.95);
+  }
+  o = vec4(c, 1.0);
+}`;
 const VS_SMOKE = `#version 300 es
 precision highp float;
 layout(location=0) in vec3 aP; layout(location=1) in vec2 aAS;
@@ -306,13 +343,19 @@ function setup(gl) {
   const pts = {prog: compile(gl, VS_PT, FS_PT), vao: gl.createVertexArray(), buf: gl.createBuffer()};
   gl.bindVertexArray(pts.vao); attrs(pts.buf, [3, 4, 4], 11);
   Object.assign(pts, U(pts.prog, 'uMVP'));
+  const sky = {prog: compile(gl, VS_SKY, FS_SKY), vao: gl.createVertexArray(), buf: gl.createBuffer()};
+  gl.bindVertexArray(sky.vao); gl.bindBuffer(gl.ARRAY_BUFFER, sky.buf);
+  gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, 3, -1, -1, 3]), gl.STATIC_DRAW);   // 화면을 덮는 삼각형 하나
+  gl.enableVertexAttribArray(0); gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 0, 0);
+  Object.assign(sky, U(sky.prog, 'uF', 'uR', 'uU', 'uTan', 'uZen', 'uHor', 'uSun', 'uSunC', 'uTw', 'uCloud', 'uCCol', 'uNight', 'uOff'));
   const smoke = {prog: compile(gl, VS_SMOKE, FS_SMOKE), vao: gl.createVertexArray(), buf: gl.createBuffer()};
   gl.bindVertexArray(smoke.vao); attrs(smoke.buf, [3, 2], 5);
   Object.assign(smoke, U(smoke.prog, 'uMVP', 'uEye', 'uPull'));
   gl.bindVertexArray(null);
-  return {prog, vao, meshes, inst, route, hw, tr, pts, smoke, uMVP: gl.getUniformLocation(prog, 'uMVP'), uZ: gl.getUniformLocation(prog, 'uZ'),
+  return {prog, vao, meshes, inst, route, hw, tr, pts, sky, smoke, uMVP: gl.getUniformLocation(prog, 'uMVP'), uZ: gl.getUniformLocation(prog, 'uZ'),
     uCells: gl.getUniformLocation(prog, 'uCells'), uCut: gl.getUniformLocation(prog, 'uCut'), uCutK: gl.getUniformLocation(prog, 'uCutK'),
-    uEye: gl.getUniformLocation(prog, 'uEye'), uFog: gl.getUniformLocation(prog, 'uFog'), uCont: gl.getUniformLocation(prog, 'uCont')};
+    uEye: gl.getUniformLocation(prog, 'uEye'), uFog: gl.getUniformLocation(prog, 'uFog'), uCont: gl.getUniformLocation(prog, 'uCont'),
+    uFogC: gl.getUniformLocation(prog, 'uFogC'), uLit: gl.getUniformLocation(prog, 'uLit')};
 }
 
 // --- 경로·후보 ---
@@ -433,6 +476,55 @@ function drawHighways() {
   }
   gl.depthFunc(gl.LESS); gl.depthMask(true); gl.disable(gl.BLEND);
   gl.uniform1f(r.uPull, 0); gl.uniform3f(r.uEye, 0, 0, 0); gl.uniform4f(r.uCut, 0, 0, 1, 0); gl.uniform1f(r.uCutK, 1);   // 경로 띠는 당기지도 지우지도 않는다
+}
+
+// --- 하늘(포커스 지역 날씨 + 해 높이) ---
+// setSky({sky: 'DB01'~'DB04'(맑음·구름조금·구름많음·흐림), prep: 0 없음·1 비·2 비/눈·3 눈·4 소나기, time?: Date(시험용)}).
+// 해 높이로 낮(> 6°) · 어스름(-6~6°, 노을) · 밤(< -6°)을 섞는다. 안개색 = 지평선색이라 먼 땅이 하늘로 자연스럽게 사라진다
+let WX_SKY = null;
+const SKY_DAY = {   // [천정, 지평선, 구름 양, 구름색, 지형 밝기]
+  DB01: [[0.30, 0.55, 0.88], [0.78, 0.88, 0.96], 0.12, [1, 1, 1], 1],
+  DB02: [[0.33, 0.57, 0.87], [0.79, 0.88, 0.95], 0.35, [0.98, 0.98, 1], 1],
+  DB03: [[0.45, 0.60, 0.80], [0.80, 0.86, 0.91], 0.62, [0.90, 0.91, 0.93], 0.95],
+  DB04: [[0.60, 0.64, 0.69], [0.80, 0.82, 0.84], 0.92, [0.78, 0.80, 0.83], 0.88],
+  rain: [[0.42, 0.46, 0.51], [0.64, 0.67, 0.70], 1.0, [0.55, 0.58, 0.62], 0.8],
+  snow: [[0.70, 0.72, 0.76], [0.87, 0.88, 0.90], 1.0, [0.86, 0.87, 0.89], 0.92]};
+export function setSky(w) { WX_SKY = w || null; if (S) render(); }
+function sunPos(lat, lng, date) {   // 해 고도·방위(라디안, 방위는 북=0 시계방향). NOAA 간이식
+  const d = (date.getTime() / 86400000) + 2440587.5 - 2451545.0, g = (357.529 + 0.98560028 * d) * Math.PI / 180;
+  const q = 280.459 + 0.98564736 * d, L = (q + 1.915 * Math.sin(g) + 0.020 * Math.sin(2 * g)) * Math.PI / 180;
+  const e = (23.439 - 0.00000036 * d) * Math.PI / 180, dec = Math.asin(Math.sin(e) * Math.sin(L));
+  const ra = Math.atan2(Math.cos(e) * Math.sin(L), Math.cos(L));
+  const gmst = (18.697374558 + 24.06570982441908 * d) % 24, ha = ((gmst * 15 + lng) * Math.PI / 180) - ra;
+  const la = lat * Math.PI / 180, alt = Math.asin(Math.sin(la) * Math.sin(dec) + Math.cos(la) * Math.cos(dec) * Math.cos(ha));
+  const az = Math.atan2(-Math.sin(ha), Math.tan(dec) * Math.cos(la) - Math.sin(la) * Math.cos(ha));
+  return {alt, az};
+}
+const mixv = (a, b, t) => a.map((v, i) => v + (b[i] - v) * t);
+function skyState() {   // → S.sky: 하늘 셰이더·안개·지형 밝기에 쓸 값
+  const [lat, lng] = toLatLng(S.cam.x, S.cam.y), w = WX_SKY;
+  const key = !w ? 'DB01' : [1, 4].includes(w.prep) ? 'rain' : [2, 3].includes(w.prep) ? 'snow' : SKY_DAY[w.sky] ? w.sky : 'DB01';
+  let [zen, hor, cloud, ccol, lit] = SKY_DAY[key];
+  if (!w) { hor = SKY; cloud = 0.25; }   // 날씨를 받기 전: 예전 하늘색
+  const sun = sunPos(lat, lng, w?.time ?? new Date()), altD = sun.alt * 180 / Math.PI;
+  const night = Math.min(1, Math.max(0, (-altD - 2) / 10)), tw = Math.max(0, 1 - Math.abs(altD - 1) / 8);   // 어스름: 해 높이 -7~9°
+  const nZen = mixv([0.02, 0.04, 0.10], [0.07, 0.07, 0.09], cloud), nHor = mixv([0.10, 0.13, 0.22], [0.15, 0.16, 0.19], cloud);
+  zen = mixv(zen, nZen, night); hor = mixv(mixv(hor, [0.93, 0.80, 0.70], tw * 0.35 * (1 - cloud)), nHor, night);
+  ccol = mixv(ccol, [0.16, 0.17, 0.20], night);
+  const sunV = [Math.sin(sun.az) * Math.cos(sun.alt), Math.cos(sun.az) * Math.cos(sun.alt), Math.sin(sun.alt)];   // 동=+x, 북=+y
+  S.sky = {zen, hor, cloud, ccol, lit: lit * (1 - 0.45 * night), tw, night, sun: sunV, key, altD};
+}
+function drawSky() {
+  const {gl} = S, k = S.g.sky, b = S.basis, sk = S.sky, W = S.canvas.clientWidth, H = S.canvas.clientHeight, tn = Math.tan(FOV / 2);
+  gl.disable(gl.DEPTH_TEST); gl.depthMask(false);
+  gl.useProgram(k.prog); gl.bindVertexArray(k.vao);
+  gl.uniform3f(k.uF, ...b.f); gl.uniform3f(k.uR, ...b.r); gl.uniform3f(k.uU, ...b.u); gl.uniform2f(k.uTan, tn * W / H, tn);
+  gl.uniform3f(k.uZen, ...sk.zen); gl.uniform3f(k.uHor, ...sk.hor); gl.uniform3f(k.uSun, ...sk.sun);
+  gl.uniform3f(k.uSunC, 1.0, 0.93, 0.78); gl.uniform1f(k.uTw, sk.tw); gl.uniform1f(k.uCloud, sk.cloud);
+  gl.uniform3f(k.uCCol, ...sk.ccol); gl.uniform1f(k.uNight, sk.night);
+  gl.uniform2f(k.uOff, ((S.cam.x + b.e[0]) / 9000) % 1000, ((S.cam.y + b.e[1]) / 9000) % 1000);   // 구름은 눈과 함께 옮겨 간다
+  gl.drawArrays(gl.TRIANGLES, 0, 3);
+  gl.enable(gl.DEPTH_TEST); gl.depthMask(true);
 }
 
 // --- 바람(A안: 지표 한 층) ---
@@ -975,6 +1067,7 @@ function panBy(x0, y0, x1, y1) {
 
 function camera() {
   const c = S.cam, b = S.basis = basis();
+  skyState();
   const view = lookAt(b.e, [0, 0, b.gz], b.up);
   const asp = S.canvas.width / S.canvas.height;
   return {mvp: mul(perspective(FOV, asp, Math.max(c.dist * 0.02, 5), c.dist * 12), view), eye: b.e};
@@ -1005,6 +1098,7 @@ function draw(now) {
   gpuBegin();
   gl.viewport(0, 0, S.canvas.width, S.canvas.height);
   gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
+  drawSky();
   S.mvp = mvp;
   const mesh = g.meshes[S.level >= 2 ? 1 : 0];
   gl.useProgram(g.prog);
@@ -1016,6 +1110,7 @@ function draw(now) {
   gl.uniform4f(g.uCut, ...cut); gl.uniform1f(g.uCutK, S.cutK);
   gl.uniform3f(g.uEye, ...S.basis.e);
   gl.uniform2f(g.uFog, FOG[0] * S.cam.dist, FOG[1] * S.cam.dist);
+  gl.uniform3f(g.uFogC, ...S.sky.hor); gl.uniform1f(g.uLit, S.sky.lit);
   gl.uniform2f(g.uCont, CONTOURS ? contourStep(Math.round(zoomNow())) : 0, contourStep(Math.round(zoomNow())) >= 500 ? 2 : 5);
   gl.bindBuffer(gl.ARRAY_BUFFER, g.inst);
   gl.bufferData(gl.ARRAY_BUFFER, inst, gl.DYNAMIC_DRAW);
