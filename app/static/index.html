@@ -331,6 +331,40 @@ map.on('zoom move resize', showScale);
 map.whenReady(showScale);
 $('to3d').onclick = () => app3d.on ? app3d.exit() : app3d.enter();
 
+// 새로고침해도 화면 그대로: 2D는 중심·줌, 3D는 중심·거리·기울기·방위를 브라우저(localStorage)에 1초마다(바뀌었을 때만)
+// 그리고 페이지를 떠날 때 적어 두고, 열 때 되살린다
+const VIEW_KEY = 'travelroute.view';
+let viewSaved = '';
+function saveView() {
+  let v;
+  if (app3d.on && app3d.m3d?.view) {
+    const w = app3d.m3d.view(), c = app3d.m3d.stats()?.cam;
+    if (!w || !c) return;
+    v = {mode: '3d', lat: +w.lat.toFixed(6), lng: +w.lng.toFixed(6), zoom: Math.round(w.zoom), dist: Math.round(c.dist), pitch: +c.pitch.toFixed(4), az: +c.az.toFixed(4)};
+  } else if (!app3d.on) {
+    const c = map.getCenter();
+    v = {mode: '2d', lat: +c.lat.toFixed(6), lng: +c.lng.toFixed(6), zoom: map.getZoom()};
+  } else return;
+  const t = JSON.stringify(v);
+  if (t !== viewSaved) { viewSaved = t; try { localStorage.setItem(VIEW_KEY, t); } catch {} }
+}
+setInterval(saveView, 1000);
+addEventListener('pagehide', saveView);
+(function restoreView() {
+  let v;
+  try { v = JSON.parse(localStorage.getItem(VIEW_KEY)); } catch {}
+  if (!v || !isFinite(v.lat) || !isFinite(v.lng) || !isFinite(v.zoom)) return;
+  viewSaved = JSON.stringify(v);
+  map.setView([v.lat, v.lng], v.zoom, {animate: false});
+  if (v.mode === '3d' && ENGINE_3D === '/static/terrain.js') {
+    app3d.enter({center: [v.lat, v.lng], zoom: v.zoom}).then(() => {
+      const cam = {};
+      for (const k of ['dist', 'pitch', 'az']) if (isFinite(v[k])) cam[k] = v[k];
+      app3d.m3d.setCamera(cam);
+    });
+  }
+})();
+
 // 날씨·풍량(오른쪽 위 토글): 화면 중심 기준으로 서버(기상청)에 묻고, 화면 위 오버레이(weatherfx.js)로 그린다.
 // 중심이 2km 넘게 옮겨지거나 10분이 지나면 다시 묻는다(서버도 30분·10분씩 보관). ?wx=rain|shower|sleet|snow로 강수를 강제(시험용), ?wind=250,6로 바람을 강제
 const WX_KIND = {1: 'rain', 2: 'sleet', 3: 'snow', 4: 'shower'};
