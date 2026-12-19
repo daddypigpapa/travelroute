@@ -20,7 +20,7 @@ function style(plan, ms) {
       'm3d-neighbors': {type: 'geojson', data: '/static/neighbors.geojson'},
       'm3d-base': {type: 'raster', tiles: [location.origin + '/tiles/{z}/{x}/{y}.png'], tileSize: 256, maxzoom: 19,
         bounds: BOUNDS, attribution: '© OpenStreetMap'},
-      'm3d-dem': {type: 'raster-dem', tiles: [location.origin + '/dem/{z}/{x}/{y}.png'], tileSize: 256, maxzoom: 11,
+      'm3d-dem': {type: 'raster-dem', tiles: [location.origin + '/dem/{z}/{x}/{y}.png?v=2'], tileSize: 256, maxzoom: 11,
         encoding: 'terrarium', bounds: BOUNDS, minzoom: 5},   // 수집 범위 z5~z11 밖 요청 방지
       'm3d-route': {type: 'geojson', data: routeData(plan)},
       'm3d-markers': {type: 'geojson', data: markerData(ms)},

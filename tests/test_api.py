@@ -175,10 +175,16 @@ def test_plan_succeeds_without_elevation(monkeypatch, tmp_path):
 
 def test_dem_route_mounted(monkeypatch, tmp_path):
     monkeypatch.setattr(dem, "DEM_DB", tmp_path / "dem.sqlite")
-    monkeypatch.setattr(net, "limited_get", lambda url, **kw: httpx.Response(200, content=b"\x89PNG-dem"))
+    import io
+    import numpy as np
+    from PIL import Image
+    buf = io.BytesIO()   # terrarium 100m 평지: R=128, G=100
+    Image.fromarray(np.full((256, 256, 3), (128, 100, 0), np.uint8), "RGB").save(buf, "PNG")
+    monkeypatch.setattr(net, "limited_get", lambda url, **kw: httpx.Response(200, content=buf.getvalue()))
     c = TestClient(main.app)
-    r = c.get("/dem/11/1752/811.png")
-    assert r.status_code == 200 and r.content == b"\x89PNG-dem"
+    r = c.get("/dem/11/1752/811.png")   # 물가 첨탑을 걸러낸 값을 다시 PNG로 보낸다
+    a = np.asarray(Image.open(io.BytesIO(r.content)).convert("RGB")).astype(int)
+    assert r.status_code == 200 and (a[..., 0] * 256 + a[..., 1] - 32768 == 100).all()
     assert r.headers["cache-control"] == "public, max-age=31536000, immutable"
     assert c.get("/dem/12/0/0.png").status_code == 404
     assert c.get("/dem/11/0/0.png").status_code == 404     # 한국 범위 밖
