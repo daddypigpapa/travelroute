@@ -56,12 +56,13 @@ void main() {
 // 먼 곳 덜어내기(FAR): 화면 중심에서 산 표시 반경의 2배(uCut.x, 메르카토르 m, 0이면 안 함)보다 먼 곳은 도로색(따뜻한 색)을
 // 바탕색으로 누르고 고속도로 띠도 지운다. 낮게 기울이면 지평선 쪽 수십 km의 도로가 겹쳐 화면이 온통 붉어지기 때문이다.
 // 카메라 쪽 절반은 옆으로 떨어진 거리만 본다: 75°로 기울이면 화면 아래 가까운 땅이 중심에서 반경의 2배보다 멀다.
-// uCut.yz: 앞쪽(화면 위쪽) 수평 단위 벡터
+// uCut.yz: 앞쪽(화면 위쪽) 수평 단위 벡터, uCut.w: 기준 중심을 화면 중심에서 앞으로 민 거리(3D 포커스 영역의 중심)
 const FAR = `
-uniform vec3 uCut;
+uniform vec4 uCut;
 float farK(vec2 p) {
   if (uCut.x <= 0.0) return 0.0;
   vec2 f = uCut.yz, s = vec2(f.y, -f.x);
+  p -= f * uCut.w;
   float d = length(vec2(dot(p, s), max(dot(p, f), 0.0)));
   return smoothstep(uCut.x * 0.9, uCut.x, d);
 }`;
@@ -327,9 +328,11 @@ function buildHighways(d) {
   gl.bufferData(gl.ARRAY_BUFFER, v.subarray(0, k), gl.STATIC_DRAW);
   h.n = k / 10;
 }
-function cutNow() {   // FAR의 uCut: 산 표시 반경의 2배(메르카토르 m), 앞쪽 수평 방향
-  const R = radiusKm(zoomNow()), lat = toLatLng(S.cam.x, S.cam.y)[0];
-  return [R ? 2 * R * 1000 / Math.cos(lat * Math.PI / 180) : 0, Math.sin(S.cam.az), Math.cos(S.cam.az)];
+function cutNow() {   // FAR의 uCut: 3D 포커스 영역(바깥 큰 원) 반경의 2배(메르카토르 m), 앞쪽 수평 방향, 그 중심까지 민 거리
+  const R = radiusKm(zoomNow());
+  if (!R) return [0, 0, 1, 0];
+  const f = focus3d(R);
+  return [2 * f.R * f.m, Math.sin(S.cam.az), Math.cos(S.cam.az), f.off];
 }
 function drawHighways() {
   const {gl, g, cam} = S, h = g.hw, r = g.route, z = zoomNow();
@@ -340,7 +343,7 @@ function drawHighways() {
   gl.uniform2f(r.uOff, HW_ORIGIN[0] - cam.x, HW_ORIGIN[1] - cam.y);
   gl.uniform2f(r.uRes, S.canvas.width / 2, S.canvas.height / 2);
   gl.uniform1f(r.uZ, S.zScale); gl.uniform1f(r.uLift, LIFT_M * S.zScale);
-  gl.uniform3f(r.uEye, ...S.basis.e); gl.uniform1f(r.uPull, HW_PULL); gl.uniform3f(r.uCut, ...S.cut);
+  gl.uniform3f(r.uEye, ...S.basis.e); gl.uniform1f(r.uPull, HW_PULL); gl.uniform4f(r.uCut, ...S.cut);
   gl.depthMask(false); gl.enable(gl.BLEND);
   gl.depthFunc(gl.LEQUAL);   // 지상·다리: 테두리 → 속
   gl.uniform1f(r.uHalf, (w / 2 + dpr)); gl.uniform4f(r.uColor, ...HW_CASE, 1);
@@ -352,7 +355,7 @@ function drawHighways() {
     gl.drawArrays(gl.TRIANGLE_STRIP, h.nGround, h.n - h.nGround);
   }
   gl.depthFunc(gl.LESS); gl.depthMask(true); gl.disable(gl.BLEND);
-  gl.uniform1f(r.uPull, 0); gl.uniform3f(r.uEye, 0, 0, 0); gl.uniform3f(r.uCut, 0, 0, 0);   // 경로 띠는 당기지도 지우지도 않는다
+  gl.uniform1f(r.uPull, 0); gl.uniform3f(r.uEye, 0, 0, 0); gl.uniform4f(r.uCut, 0, 0, 1, 0);   // 경로 띠는 당기지도 지우지도 않는다
 }
 
 function buildRoute(plan) {
@@ -765,7 +768,7 @@ function draw(now) {
   gl.uniform1f(g.uZ, S.zScale);
   gl.uniform1f(g.uCells, mesh.cells);
   const cut = S.cut = cutNow();
-  gl.uniform3f(g.uCut, ...cut);
+  gl.uniform4f(g.uCut, ...cut);
   gl.bindBuffer(gl.ARRAY_BUFFER, g.inst);
   gl.bufferData(gl.ARRAY_BUFFER, inst, gl.DYNAMIC_DRAW);
   if (out.length) gl.drawElementsInstanced(gl.TRIANGLES, mesh.count, gl.UNSIGNED_SHORT, 0, out.length);
@@ -823,8 +826,17 @@ const ROAD_GAP = 250;   // 같은 도로명은 화면에서 이만큼(px) 떨어
 // 산 표시: 지명 타일의 봉우리는 쓰지 않고, 줌에 따라
 //   9 미만: 10대 명산만, 9~10: 100대 명산만(산림청 2002, /static/famous_peaks.json),
 //   10 이상: 100대 명산 + 화면 중심 반경 안의 산 중 높은 순 10개(서버 /peaks/near, 가려진 산은 건너뛰고 다음 산).
-//   반경은 줌 10 → 40km, 10.9 → 20km, 11.9 → 10km, 12.8 → 5km
-export const radiusKm = z => z < 10 ? 0 : z < 10.9 ? 40 : z < 11.9 ? 20 : z < 12.8 ? 10 : 5;
+//   반경은 줌 10 → 40km, 10.9 → 20km, 11.9 → 10km, 12.8 → 5km, 그 뒤로 한 단계마다 반(19 → 약 78m)
+//   3D는 화면 특성상(기울이면 앞쪽이 멀리까지 보인다) 이 포커스 원이 아니라 바깥 큰 원(focus3d)에 규칙을 적용한다
+export const radiusKm = z => z < 10 ? 0 : 40 / 2 ** [10.9, 11.9, 12.8, 13.8, 14.8, 15.8, 16.8, 17.8, 18.8].filter(t => z >= t).length;
+// 3D 포커스 영역: 포커스 원(반경 R)의 아래(카메라 쪽) 끝에서 안으로 접하고 지름이 1.5배인 원.
+// 중심은 화면 위쪽(앞)으로 (k-1)R. 반환: 반경 km, 중심(메르카토르), 중심의 위경도, 앞으로 민 거리(메르카토르 m)
+const FOCUS_K = 1.5;
+function focus3d(R) {
+  const lat0 = toLatLng(S.cam.x, S.cam.y)[0], m = 1000 / Math.cos(lat0 * Math.PI / 180), off = (FOCUS_K - 1) * R * m;
+  const x = S.cam.x + off * Math.sin(S.cam.az), y = S.cam.y + off * Math.cos(S.cam.az), [lat, lng] = toLatLng(x, y);
+  return {R: R * FOCUS_K, x, y, lat, lng, off, m};
+}
 const NEAR_MAX = 10, NEAR_ASK = 30;
 let FAMOUS = null, CIRCLE = false;
 function peakItem(d, fam) {
@@ -861,8 +873,7 @@ function kmBetween(a, b, c, d) {
 }
 // 시험용 반경 원: 화면 중심에서 지금 반경(radiusKm)만큼, 지면 높이를 따라 그린다
 export function setRadiusCircle(on) { CIRCLE = !!on; if (S) render(); }
-// 시험용 둘째 원: 포커스 원의 아래(카메라 쪽) 끝에서 안으로 접하고 지름이 1.5배. 중심은 화면 위쪽(앞)으로 0.5R
-const CIRCLE2 = 1.5;
+// 시험용 원: 빨강 = 포커스 원, 파랑(k = FOCUS_K) = 3D 포커스 영역(규칙은 이 원에 적용)
 function drawCircle(ctx, R, lat, k = 1, color = 'rgba(220,38,38,0.9)') {
   const m = 1000 / Math.cos(lat * Math.PI / 180), rm = R * k * m;   // 메르카토르 단위
   const off = (k - 1) * R * m, cx = S.cam.x + off * Math.sin(S.cam.az), cy = S.cam.y + off * Math.cos(S.cam.az);
@@ -931,10 +942,11 @@ function drawLabels(out, eye) {
   ctx.clearRect(0, 0, W, H);
   if (!S.firstDone) return;   // 첫 장면(지형·바탕)이 끝난 뒤에 받고 그린다: 첫 장면 시간을 빼앗지 않게
   const zc = zoomNow(), R = radiusKm(zc), [clat, clng] = toLatLng(S.cam.x, S.cam.y);
-  if (CIRCLE && R) { drawCircle(ctx, R, clat); drawCircle(ctx, R, clat, CIRCLE2, 'rgba(37,99,235,0.9)'); }
+  if (CIRCLE && R) { drawCircle(ctx, R, clat); drawCircle(ctx, R, clat, FOCUS_K, 'rgba(37,99,235,0.9)'); }
   if (!S.famous) loadFamous().then(list => { if (S && !S.famous) { S.famous = list; render(); } });
   if (!S.admin) loadAdmin().then(list => { if (S && !S.admin) { S.admin = list.map(d => ({...d, ...xyOf(d)})); render(); } });
-  if (R) nearPeaks(R, clat, clng);
+  const F = R ? focus3d(R) : null;   // 반경 안 산은 3D 포커스 영역(바깥 큰 원) 안에서
+  if (F) nearPeaks(F.R, F.lat, F.lng);
   // 그린 바탕 타일마다 지명 타일 하나(한 단계 거칠게). 아직 없으면 받아 오고, 그동안은 받아 둔 조상 타일로 대신
   const use = new Set(), want = [];
   for (const t of out) {
@@ -948,9 +960,8 @@ function drawLabels(out, eye) {
   for (const l of use) for (const d of l.items) if (d.k !== 'peak' && !seen.has(d.id)) { seen.add(d.id); cand.push(d); }
   const fam = S.famous ?? [];
   cand.push(...(S.admin ?? []), ...famousAt(fam, zc - D3));
-  if (R && S.near?.R === R) {   // 받은 뒤 중심이 조금 움직였어도 지금 중심 반경 안의 것만
-    const k = Math.cos(clat * Math.PI / 180);
-    cand.push(...S.near.items.filter(p => Math.hypot(p.x - S.cam.x, p.y - S.cam.y) * k <= R * 1000));
+  if (F && S.near?.R === F.R) {   // 받은 뒤 중심이 조금 움직였어도 지금 포커스 영역 안의 것만
+    cand.push(...S.near.items.filter(p => Math.hypot(p.x - F.x, p.y - F.y) <= F.R * F.m));
   }
   cand.sort((a, b) => a.pri - b.pri);
   const boxes = [], far = S.cam.dist * 6, roads = new Map();

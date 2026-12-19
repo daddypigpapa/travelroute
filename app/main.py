@@ -233,9 +233,10 @@ def prefetch(lat: float, lng: float, r: float, zoom: float, flat: float | None =
 @app.get("/peaks/near")
 def peaks_near(lat: float, lng: float, r: float = 40, n: int = 30):
     """3D 산 표시: 중심 반경 r km 안의 이름 있는 봉우리를 높은 순으로 n개. 중심은 약 500m 격자로 맞춰 캐시한다."""
-    if not (30 <= lat <= 45 and 120 <= lng <= 135 and 0 < r <= 50 and 0 < n <= 100):
+    if not (30 <= lat <= 45 and 120 <= lng <= 135 and 0 < r <= 80 and 0 < n <= 100):
         raise HTTPException(400, "범위 밖")
-    return _peaks_near(round(lat / 0.005) * 0.005, round(lng / 0.005) * 0.005, r, n)
+    g = 0.005 if r >= 5 else 0.0005 if r >= 0.5 else 0.0001   # 캐시용 중심 격자(약 500m/50m/10m): 반경보다 충분히 작게
+    return _peaks_near(round(lat / g) * g, round(lng / g) * g, r, n)
 
 
 @lru_cache(maxsize=256)

@@ -263,8 +263,10 @@ function viewNow() {
   const z = m.getZoom(), lat = m.getCenter().lat;
   return {zoom: z + 1, mpp: EARTH * Math.cos(lat * Math.PI / 180) / (512 * 2 ** z), pitch: m.getPitch()};
 }
-// 시험용 반경 원(오른쪽 위 ◎): 3D 산 표시 규칙의 반경. 줌 10 → 40km, 10.9 → 20km, 11.9 → 10km, 12.8 → 5km, 10 미만은 없음
-const radiusKm = z => z < 10 ? 0 : z < 10.9 ? 40 : z < 11.9 ? 20 : z < 12.8 ? 10 : 5;
+// 시험용 반경 원(오른쪽 위 ◎): 포커스 반경(terrain.js radiusKm와 같다). 줌 10 → 40km, 10.9 → 20km, 11.9 → 10km, 12.8 → 5km,
+// 그 뒤로 한 단계마다 반(19 → 약 78m), 10 미만은 없음
+const radiusKm = z => z < 10 ? 0 : 40 / 2 ** [10.9, 11.9, 12.8, 13.8, 14.8, 15.8, 16.8, 17.8, 18.8].filter(t => z >= t).length;
+const kmText = R => R >= 1 ? `${+R.toFixed(2)}km` : `${Math.round(R * 1000)}m`;
 let ringOn = false, hwOn = true;
 $('hw').onclick = () => { hwOn = !hwOn; $('hw').setAttribute('aria-pressed', String(hwOn)); app3d.m3d?.setHighways?.(hwOn); };
 const ring2d = L.circle([0, 0], {radius: 1, color: '#dc2626', weight: 2, dashArray: '8 5', fill: false, interactive: false});
@@ -291,7 +293,7 @@ function showScale() {
   if (key === zsLast) return;
   zsLast = key;
   $('zsZoom').textContent = `줌 ${Math.round(v.zoom)}` + (v.pitch != null ? ` · 기울기 ${Math.round(v.pitch)}°` : '')
-    + (ringOn ? (R ? ` · 반경 ${R}km` : ' · 반경 없음(줌 10 미만)') : '');
+    + (ringOn ? (R ? ` · 반경 ${kmText(R)}` : ' · 반경 없음(줌 10 미만)') : '');
   $('zsBar').style.width = `${px}px`;
   $('zsLen').textContent = len >= 1000 ? `${len / 1000} km` : `${len} m`;
 }

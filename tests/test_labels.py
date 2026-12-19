@@ -152,7 +152,7 @@ def test_peaks_near_radius_height_order_and_route(monkeypatch):
     main._peaks_near.cache_clear()
     c = TestClient(main.app)
     assert [d["n"] for d in c.get("/peaks/near", params={"lat": lat, "lng": lng, "r": 5, "n": 1}).json()] == ["높은산"]
-    assert c.get("/peaks/near", params={"lat": lat, "lng": lng, "r": 80}).status_code == 400
+    assert c.get("/peaks/near", params={"lat": lat, "lng": lng, "r": 81}).status_code == 400
 
 
 def test_famous_peaks_file():
