@@ -47,3 +47,14 @@ def test_poi_gas_cached(monkeypatch):
     main.api_poi("gas", 37.0, 127.0, 3)
     main.api_poi("gas", 37.0001, 127.0001, 3)   # 오피넷(공공 자료)은 같은 칸이면 5분 보관
     assert len(n) == 1
+
+
+def test_gas_detail_cached_and_validated(monkeypatch):
+    n = []
+    monkeypatch.setattr(providers, "gas_detail", lambda uid: n.append(uid) or [{"prodcd": "B027", "price": 1700, "date": "20261220"}])
+    main._poi_cache.clear()
+    assert main.api_gas_detail("A0001234")["prices"][0]["price"] == 1700
+    main.api_gas_detail("A0001234")   # 5분 보관
+    assert n == ["A0001234"]
+    with pytest.raises(HTTPException):
+        main.api_gas_detail("../x")
