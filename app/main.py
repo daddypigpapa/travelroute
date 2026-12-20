@@ -141,6 +141,8 @@ def external_api_error(_, e):
 class PlanRequest(BaseModel):
     origin: str
     destination: str
+    origin_ll: list[float] | None = None        # [경도, 위도]: 검색에서 고른 자리(있으면 이름으로 다시 찾지 않는다)
+    destination_ll: list[float] | None = None
     depart: datetime
     start_fuel_pct: float = 100
     preset: str = "기본"
@@ -327,6 +329,35 @@ def api_poi(kind: str, lat: float, lng: float, r: float = 3, fuel: str = "B027")
     return {"kind": kind, "lat": lat, "lng": lng, "r": r, "items": items}
 
 
+@app.get("/api/gas/{uni_id}")
+def api_gas_detail(uni_id: str):
+    """주유소 하나의 유종별 현재 가격(오피넷 상세). 같은 주유소는 5분 보관"""
+    if not uni_id.isalnum() or len(uni_id) > 20:
+        raise HTTPException(400, "잘못된 주유소 번호")
+    key = ("detail", uni_id)
+    with _poi_lock:
+        hit = _poi_cache.get(key)
+        if hit and time.time() - hit[0] < 300:
+            return hit[1]
+    out = {"id": uni_id, "prices": providers.gas_detail(uni_id)}
+    with _poi_lock:
+        _poi_cache[key] = (time.time(), out)
+    return out
+
+
+@app.get("/api/search")
+def api_search(q: str, lat: float | None = None, lng: float | None = None):
+    """목적지 검색 자동완성의 서버 쪽: 카카오 키워드(장소)와 주소(도로명·지번) 검색을 실시간으로(보관하지 않는다).
+    화면 중심(lat, lng)이 있으면 가까운 곳을 앞에. 지명·초성 검색은 화면이 내장 색인(gazetteer.json)으로 한다"""
+    q = q.strip()
+    if not q or len(q) > 60:
+        return {"items": []}
+    try:
+        return {"items": providers.search(q, (lng, lat) if lat is not None and lng is not None else None)}
+    except httpx.HTTPError:
+        return {"items": [], "error": "검색 서버에 닿지 못함"}
+
+
 @app.get("/api/weather")
 def api_weather(lat: float, lng: float):
     """화면 중심의 강수형태(가까운 예보 지점이 속한 육상광역 구역의 단기 육상예보)."""
@@ -360,10 +391,18 @@ def make_plan(req: PlanRequest):
     rules = _load(req.preset)
     try:
         check_rules(rules)
-        o = providers.geocode(req.origin)
-        d = providers.geocode(req.destination)
-        route = providers.directions(o[:2], d[:2], rules["route"]["priority"],
-                                     rules["route"]["avoid_toll"])
+        o = (*req.origin_ll[:2], req.origin) if req.origin_ll else providers.geocode(req.origin)
+        d = (*req.destination_ll[:2], req.destination) if req.destination_ll else providers.geocode(req.destination)
+        try:
+            route = providers.directions(o[:2], d[:2], rules["route"]["priority"], rules["route"]["avoid_toll"])
+        except ValueError as e:
+            # 차도가 없는 자리(산 정상·호수 가운데 등)면 둘레의 가장 가까운 주차장으로 한 번 더.
+            # 카카오 오류 문구에 '출발'·'도착' 중 어느 쪽인지 나오면 그쪽만, 없으면 고른 좌표 둘 다
+            msg = str(e)
+            which = {"출발"} if "출발" in msg and "도착" not in msg else {"도착"} if "도착" in msg and "출발" not in msg else {"출발", "도착"}
+            o = providers.access_point(o[0], o[1], req.origin) if req.origin_ll and "출발" in which else o
+            d = providers.access_point(d[0], d[1], req.destination) if req.destination_ll and "도착" in which else d
+            route = providers.directions(o[:2], d[:2], rules["route"]["priority"], rules["route"]["avoid_toll"])
     except ValueError as e:
         raise HTTPException(400, str(e))
     result = plan(route, rules, req.depart, req.start_fuel_pct,

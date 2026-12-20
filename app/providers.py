@@ -74,6 +74,42 @@ def geocode(query):
     raise ValueError(f"장소를 찾지 못함: {query}")
 
 
+def search(q, near=None):
+    """자동완성: 카카오 주소 검색(도로명·지번, 최대 5) + 키워드 검색(장소, 최대 10). [{name, sub, kind, lat, lng}]"""
+    c = _kakao_client()
+    out = []
+    r = c.get("https://dapi.kakao.com/v2/local/search/address.json", params={"query": q, "size": 5}, headers=_kakao_headers(), timeout=10)
+    if r.status_code == 200:
+        for d in r.json()["documents"]:
+            road = d.get("road_address") or {}
+            name = road.get("address_name") or d["address_name"]
+            sub = d["address_name"] if road and road.get("address_name") != d["address_name"] else (road.get("building_name") or "")
+            out.append({"name": name, "sub": sub, "kind": "주소", "lat": float(d["y"]), "lng": float(d["x"])})
+    params = {"query": q, "size": 10}
+    if near:
+        params |= {"x": near[0], "y": near[1], "sort": "accuracy"}
+    r = c.get("https://dapi.kakao.com/v2/local/search/keyword.json", params=params, headers=_kakao_headers(), timeout=10)
+    if r.status_code == 200:
+        for d in r.json()["documents"]:
+            out.append({"name": d["place_name"], "sub": d["road_address_name"] or d["address_name"],
+                        "kind": (d["category_name"] or "").split(" > ")[-1] or "장소", "lat": float(d["y"]), "lng": float(d["x"]),
+                        "url": d["place_url"]})
+    return out
+
+
+def access_point(lng, lat, name):
+    """차도가 없는 자리(산 정상 등) 대신 갈 곳: 둘레 10km 안 '<이름> 주차장', 없으면 5km 안 가장 가까운 주차장(카카오 실시간)."""
+    c = _kakao_client()
+    for params in ({"query": f"{name} 주차장", "x": lng, "y": lat, "radius": 10000, "sort": "distance", "size": 5},
+                   {"category_group_code": "PK6", "x": lng, "y": lat, "radius": 5000, "sort": "distance", "size": 5}):
+        kind = "keyword" if "query" in params else "category"
+        r = c.get(f"https://dapi.kakao.com/v2/local/search/{kind}.json", params=params, headers=_kakao_headers(), timeout=10)
+        docs = [d for d in (r.json().get("documents") or []) if "주차장" in d["category_name"] + d["place_name"]] if r.status_code == 200 else None
+        if docs:
+            return float(docs[0]["x"]), float(docs[0]["y"]), f"{name}({docs[0]['place_name']})"
+    raise ValueError(f"{name} 가까이에 차로 갈 수 있는 곳을 찾지 못함")
+
+
 def directions(origin, dest, priority="RECOMMEND", avoid_toll=False):
     params = {"origin": f"{origin[0]},{origin[1]}", "destination": f"{dest[0]},{dest[1]}",
               "priority": priority}
@@ -143,6 +179,16 @@ def places_rect(rect, category="", query="", pages=3):
         if j["meta"]["is_end"]:
             break
     return out
+
+
+def gas_detail(uni_id):
+    """오피넷 주유소 상세: 유종별 현재 가격 [{prodcd, price, date}]"""
+    r = httpx.get("http://www.opinet.co.kr/api/detailById.do",
+                  params={"code": _need("opinet_api", OPINET_KEY), "id": uni_id, "out": "json"}, timeout=10, verify=_VERIFY)
+    r.raise_for_status()
+    oil = (r.json().get("RESULT") or {}).get("OIL") or []
+    return [{"prodcd": p.get("PRODCD"), "price": int(float(p.get("PRICE") or 0)), "date": p.get("TRADE_DT")}
+            for p in (oil[0].get("OIL_PRICE") or [] if oil else [])]
 
 
 def gas_stations(pt, radius_m, fuel_code):

@@ -223,3 +223,27 @@ def test_missing_kakao_key_clear_message(client, monkeypatch):
     monkeypatch.setattr(providers.httpx, "get", lambda *a, **k: sent.append(a) or 1 / 0)
     r = client.post("/api/plan", json={"origin": "서울역", "destination": "강릉역", "depart": "2026-12-18T09:00"})
     assert r.status_code == 503 and "kakao_rest_api" in r.json()["detail"] and not sent
+
+
+def test_plan_uses_picked_coords_and_falls_back_to_name(monkeypatch, tmp_path):
+    """검색에서 고른 좌표로 경로를 찾고, 그 자리에 차도가 없으면(산 정상 등) 둘레 주차장으로 한 번 더."""
+    shutil.copy(main.PRESETS / "기본.json", tmp_path / "기본.json")
+    monkeypatch.setattr(main, "PRESETS", tmp_path)
+    acc = []
+    monkeypatch.setattr(providers, "access_point", lambda x, y, n: acc.append(n) or (128.6, 37.7, n))
+    calls = []
+
+    def directions(o, d, *a):
+        calls.append((o, d))
+        if len(calls) == 1:
+            raise ValueError("경로 탐색 실패: 도착 지점 주변의 도로를 탐색할 수 없음")
+        return fake_route()
+    monkeypatch.setattr(providers, "directions", directions)
+    monkeypatch.setattr(providers, "gas_stations", fake_gas)
+    monkeypatch.setattr(providers, "places", fake_places)
+    c = TestClient(main.app)
+    r = c.post("/api/plan", json={"origin": "강릉역", "destination": "오대산", "origin_ll": [128.9, 37.76],
+                                  "destination_ll": [128.54, 37.79], "depart": "2026-12-20T08:00"})
+    assert r.status_code == 200
+    assert calls[0] == ((128.9, 37.76), (128.54, 37.79))   # 처음엔 고른 좌표 그대로
+    assert acc == ["오대산"] and calls[1] == ((128.9, 37.76), (128.6, 37.7))   # '도착' 쪽만 둘레 주차장으로 다시

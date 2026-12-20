@@ -1688,6 +1688,11 @@ export function setPlan(plan, ms = []) {
   render();
 }
 
+export function flyTo(lat, lng) {   // 그 자리로 중심을 부드럽게 옮긴다(기울기·방향·거리는 그대로)
+  if (!S) return;
+  const [x, y] = toMerc(lat, lng);
+  S.inertia = null; S.pan = {x0: S.cam.x, y0: S.cam.y, x1: x, y1: y, t0: performance.now(), dur: 600}; render();
+}
 export function showCursor(lngLat) {   // 고도 그래프 위 마우스 위치 ([경도, 위도] 또는 null)
   if (!S) return;
   S.cursor = lngLat || null;
