@@ -124,7 +124,7 @@
 <!-- 출발·도착 검색: 왼쪽 위 '목적지' 버튼을 누르면 뜨는 모달. 검색이 되면 닫히고 결과 창이 뜬다 -->
 <div id="trip" role="dialog" aria-labelledby="tripTitle"><div class="pop-in"><form id="tripForm" autocomplete="off">
   <div class="side-h"><span id="tripTitle">장소 검색</span><button type="button" class="x" id="tripClose" aria-label="닫기">✕</button></div>
-  <div class="sbox"><input id="destination" placeholder="장소·지명·주소 (초성도 됩니다: ㄱㄹㅅ)" role="combobox" aria-autocomplete="list" aria-controls="sugDest" aria-expanded="false"><button type="submit" class="go" id="destGo" title="검색(엔터)" aria-label="검색">⏎</button></div>
+  <div class="sbox"><input id="destination" placeholder="장소·지명·주소·도로명 (초성도 됩니다: ㅅㅎㄹ7ㄱ)" role="combobox" aria-autocomplete="list" aria-controls="sugDest" aria-expanded="false"><button type="submit" class="go" id="destGo" title="검색(엔터)" aria-label="검색">⏎</button></div>
   <ul class="sug" id="sugDest" role="listbox" hidden></ul>
   <div class="orig-wrap" id="origWrap"><div>
     <div class="sbox"><input id="origin" placeholder="출발지 (초성도 됩니다)" role="combobox" aria-autocomplete="list" aria-controls="sugOrig" aria-expanded="false"><button type="button" class="go" id="origGo" title="검색(엔터)" aria-label="출발지 검색">⏎</button></div>
@@ -285,7 +285,9 @@ const link = c => c.url ? `<a href="${esc(c.url)}" target="_blank">${esc(c.name)
 window.planMarkers = d => !d ? [] : [
   ...d.fuel.flatMap(f => f.candidates.map(c => ({lat: c.lat, lng: c.lng, color: '#dc2626', html: `${esc(c.name)} ${c.price}원`}))),
   ...d.meals.flatMap(m => m.candidates.map(c => ({lat: c.lat, lng: c.lng, color: '#16a34a', html: link(c)}))),
-  ...d.lodging.flatMap(l => l.candidates.map(c => ({lat: c.lat, lng: c.lng, color: '#9333ea', html: link(c)})))];
+  ...d.lodging.flatMap(l => l.candidates.map(c => ({lat: c.lat, lng: c.lng, color: '#9333ea', html: link(c)}))),
+  ...(d.rest_areas || []).map(r => ({lat: r.lat, lng: r.lng, color: '#06b6d4',
+    html: `<b>${link({name: r.route ? r.name.replace(/\(.*/, '') + '휴게소' + (r.name.match(/\(.+\)/)?.[0] ?? '') : r.name, url: r.url})}</b><br>출발 ${r.km}km${r.route ? ' · ' + esc(r.route) : ''}`}))];
 window.lastPlan = null;
 window.markers2d = [];
 // 그래프 위 마우스 위치를 2D·3D 지도에 표시
@@ -853,8 +855,8 @@ const CHO = 'ㄱㄲㄴㄷㄸㄹㅁㅂㅃㅅㅆㅇㅈㅉㅊㅋㅌㅍㅎ';
 const isCho = c => CHO.includes(c);
 const syl = c => { const k = c.charCodeAt(0) - 0xAC00; return k >= 0 && k < 11172 ? k : -1; };
 const choOf = c => { const k = syl(c); return k < 0 ? c : CHO[Math.floor(k / 588)]; };
-function hanMatch(name, q) {   // q가 name의 어디서 맞나(-1 없음). 초성, 쓰는 중인 마지막 글자(받침 없이)도 맞춘다
-  const n = name.replace(/\s+/g, ''), L = q.length;
+function hanMatch(name, q) {   // q가 name의 어디서 맞나(-1 없음). 초성(숫자·글자 섞어도), 쓰는 중인 마지막 글자(받침 없이)도 맞춘다
+  const n = name.indexOf(' ') < 0 ? name : name.replace(/\s+/g, ''), L = q.length;
   outer: for (let i = 0; i + L <= n.length; i++) {
     for (let j = 0; j < L; j++) {
       const a = n[i + j], b = q[j];
@@ -868,12 +870,12 @@ function hanMatch(name, q) {   // q가 name의 어디서 맞나(-1 없음). 초�
   return -1;
 }
 const KIND_KO = {sido: '시·도', si: '시', gun: '군', gu: '구', hgu: '구', em: '읍·면', dong: '동', ri: '리', peak: '산', lake: '호수', bay: '만',
-  island: '섬', hamlet: '마을', neighbourhood: '마을', isolated_dwelling: '마을', suburb: '동네', quarter: '동네', town: '읍', village: '마을', nkc: '도시'};
-const KIND_RANK = {sido: 0, si: 1, gun: 1, gu: 2, hgu: 2, em: 3, dong: 4, ri: 5, peak: 4, island: 5, lake: 6};
+  island: '섬', hamlet: '마을', neighbourhood: '마을', isolated_dwelling: '마을', suburb: '동네', quarter: '동네', town: '읍', village: '마을', nkc: '도시', road: '도로'};
+const KIND_RANK = {sido: 0, si: 1, gun: 1, gu: 2, hgu: 2, em: 3, dong: 4, ri: 5, peak: 4, island: 5, road: 6, lake: 6};
 let GAZ = null, ADMIN_PTS = null;
 function gazLoad() {
-  GAZ ??= fetch('/static/gazetteer.json?v=1').then(r => r.json()).then(j => j.items.map(([x, y, n, k, e]) => ({
-    name: n, kind: k, ele: e, lat: (2 * Math.atan(Math.exp(y / R_MERC)) - Math.PI / 2) * 180 / Math.PI, lng: x / R_MERC * 180 / Math.PI})));
+  GAZ ??= fetch('/static/gazetteer.json?v=2').then(r => r.json()).then(j => j.items.map(([x, y, n, k, e]) => ({
+    name: n, nn: n.replace(/\s+/g, ''), kind: k, ele: e, lat: (2 * Math.atan(Math.exp(y / R_MERC)) - Math.PI / 2) * 180 / Math.PI, lng: x / R_MERC * 180 / Math.PI})));
   ADMIN_PTS ??= GAZ.then(g => g.filter(d => /^(si|gun|gu|hgu)$/.test(d.kind)));
   return GAZ;
 }
@@ -885,16 +887,20 @@ async function regionOf(d) {   // 가장 가까운 시·군·구 이름(같은 �
 async function suggest(q) {
   q = q.trim();
   if (!q) return [];
-  const g = await gazLoad(), qn = q.replace(/\s+/g, ''), onlyCho = [...qn].every(isCho);
+  // 자음이 하나라도 섞이면(ㅅㅎㄹ7ㄱ) 내장 색인으로만 찾는다(서버 검색은 자음을 모른다)
+  const g = await gazLoad(), qn = q.replace(/\s+/g, ''), onlyCho = [...qn].some(isCho);
   const local = [];
   for (const d of g) {
-    const at = hanMatch(d.name, qn);
+    const at = hanMatch(d.nn, qn);
     if (at >= 0) local.push({...d, at});
   }
-  // 앞글자부터 맞는 것 → 행정구역(시도·시군구·읍면동) → 산은 높은 산부터 → 짧은 이름
-  local.sort((a, b) => (a.at > 0) - (b.at > 0) || (KIND_RANK[a.kind] ?? 7) - (KIND_RANK[b.kind] ?? 7) || (b.ele || 0) - (a.ele || 0) || a.name.length - b.name.length);
+  // 앞글자부터 맞는 것 → 행정구역(시도·시군구·읍면동) → 산은 높은 산부터 → 작은 지명·도로는 지금 지도 가운데에서 가까운 것부터 → 짧은 이름
+  const c0 = map.getCenter(), near = d => /^(road|ri|dong|hamlet|lake|neighbourhood|isolated_dwelling)$/.test(d.kind) ? kmBetween({lat: c0.lat, lng: c0.lng}, d) : 0;
+  for (const d of local) d.near = near(d);
+  local.sort((a, b) => (a.at > 0) - (b.at > 0) || (KIND_RANK[a.kind] ?? 7) - (KIND_RANK[b.kind] ?? 7) || (b.ele || 0) - (a.ele || 0) || a.near - b.near || a.name.length - b.name.length);
   const loc = local.slice(0, onlyCho ? 10 : 5);
   for (const d of loc) d.sub = (/^(sido|si|gun|gu|hgu)$/.test(d.kind) ? '' : await regionOf(d)) + (d.ele ? ` ${d.ele}m` : '');
+  for (const d of local.slice(loc.length, 10)) d.sub = await regionOf(d);
   let remote = [];
   if (!onlyCho && qn.length >= 1) {
     const c = map.getCenter();
@@ -906,7 +912,7 @@ async function suggest(q) {
     if (out.some(o => o.name === r.name && Math.abs(o.lat - r.lat) < 0.01 && Math.abs(o.lng - r.lng) < 0.01)) continue;
     out.push(r);
   }
-  for (const d of local.slice(loc.length)) { if (out.length >= 10) break; out.push({name: d.name, kind: KIND_KO[d.kind] || '지명', sub: '', lat: d.lat, lng: d.lng}); }
+  for (const d of local.slice(loc.length)) { if (out.length >= 10) break; out.push({name: d.name, kind: KIND_KO[d.kind] || '지명', sub: d.sub || '', lat: d.lat, lng: d.lng}); }
   return out.slice(0, 10);
 }
 const hl = (name, q) => { const i = hanMatch(name, q.replace(/\s+/g, '')); return i < 0 ? esc(name) : esc(name.slice(0, i)) + '<b>' + esc(name.slice(i, i + q.replace(/\s+/g, '').length)) + '</b>' + esc(name.slice(i + q.replace(/\s+/g, '').length)); };
@@ -1008,6 +1014,13 @@ async function search() {
     if (!l.candidates.length) h += '<div class="c err">반경 안에 숙소 없음</div>';
     l.candidates.forEach((c, j) => { h += `<div class="c">${j+1}. ${link(c)} · ${c.dist_m}m</div>`; });
   });
+  if (d.rest_areas?.length) {   // 경로가 지나는 고속도로 휴게소(가는 방향)
+    h += `<h3>🅿 고속도로 휴게소 (가는 방향 ${d.rest_areas.length}곳)</h3>`;
+    d.rest_areas.forEach((r, j) => {
+      const nm = r.route ? r.name.replace(/\(.*/, '') + '휴게소' + (r.name.match(/\(.+\)/)?.[0] ?? '') : r.name;
+      h += `<div class="c">${j + 1}. ${link({name: nm, url: r.url})} · 출발 ${r.km}km${r.route ? ' · ' + esc(r.route) : ''}</div>`;
+    });
+  }
   if (d.profile_error) h += `<div class="c err">${esc(d.profile_error)}</div>`;
   $('out').innerHTML = h;
   showSide(true);

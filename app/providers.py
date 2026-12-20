@@ -110,6 +110,32 @@ def access_point(lng, lat, name):
     raise ValueError(f"{name} 가까이에 차로 갈 수 있는 곳을 찾지 못함")
 
 
+def rest_areas_near(path, step_km=20, half_km=12):
+    """경로를 따라 step_km마다 둘레 사각형(±half_km)에서 카카오 '고속도로휴게소'(실시간, 보관 안 함).
+    도로공사 목록에 없는 민자 고속도로 휴게소를 채우는 데 쓴다. [{id, name, url, lat, lng}]"""
+    import math as _m
+    pts, acc, last = [], 0.0, None
+    for lng, lat in path:
+        if last is not None:
+            acc += _m.hypot((lng - last[0]) * 88.0, (lat - last[1]) * 111.0)
+        if last is None or acc >= step_km:
+            pts.append((lng, lat))
+            acc = 0.0
+        last = (lng, lat)
+    pts.append(tuple(path[-1]))
+    dy = half_km / 111.0
+    rects = [(x - half_km / 88.0, y - dy, x + half_km / 88.0, y + dy) for x, y in pts]
+    from concurrent.futures import ThreadPoolExecutor
+    with ThreadPoolExecutor(max_workers=min(8, len(rects))) as ex:
+        parts = list(ex.map(lambda rc: places_rect(rc, query="고속도로휴게소"), rects))
+    seen, out = set(), []
+    for p in (p for part in parts for p in part):
+        if p["category"].endswith("고속도로휴게소") and p["id"] not in seen:
+            seen.add(p["id"])
+            out.append({"id": p["id"], "name": p["name"], "url": p["url"], "lat": p["lat"], "lng": p["lng"]})
+    return out
+
+
 def directions(origin, dest, priority="RECOMMEND", avoid_toll=False):
     params = {"origin": f"{origin[0]},{origin[1]}", "destination": f"{dest[0]},{dest[1]}",
               "priority": priority}

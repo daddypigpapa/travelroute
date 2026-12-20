@@ -247,3 +247,14 @@ def test_plan_uses_picked_coords_and_falls_back_to_name(monkeypatch, tmp_path):
     assert r.status_code == 200
     assert calls[0] == ((128.9, 37.76), (128.54, 37.79))   # 처음엔 고른 좌표 그대로
     assert acc == ["오대산"] and calls[1] == ((128.9, 37.76), (128.6, 37.7))   # '도착' 쪽만 둘레 주차장으로 다시
+
+
+def test_rest_areas_along_route_pick_driving_side():
+    """우측통행: 동쪽으로 가는 길이면 길 남쪽(오른쪽) 휴게소만, 400m 안만, 출발부터 거리 순."""
+    from app import restareas
+    path = [[127.0, 37.0], [127.5, 37.0]]
+    items = [{"name": "가(동쪽)", "lat": 36.999, "lng": 127.3}, {"name": "가(서쪽)", "lat": 37.001, "lng": 127.3},
+             {"name": "멀리", "lat": 36.98, "lng": 127.2}, {"name": "나(동쪽)", "lat": 36.9985, "lng": 127.1}]
+    got = restareas.along_route(path, items)
+    assert [g["name"] for g in got] == ["나(동쪽)", "가(동쪽)"]
+    assert 8 < got[0]["km"] < 10

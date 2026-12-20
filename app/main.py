@@ -16,7 +16,7 @@ from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
-from . import basemap, dem, elevation, labels, localtiles, net, providers, weather
+from . import restareas, basemap, dem, elevation, labels, localtiles, net, providers, weather
 from .planner import check_rules, plan
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -408,6 +408,15 @@ def make_plan(req: PlanRequest):
     result = plan(route, rules, req.depart, req.start_fuel_pct,
                   providers.gas_stations, providers.places)
     result["origin"], result["destination"] = o, d
+    # 경로가 지나는 고속도로 휴게소(가는 방향): 내장(도로공사 172곳) + 경로를 따라 카카오 실시간(민자 고속도로 등, 같은 장소 ID는 뺀다)
+    items = list(restareas._items())
+    try:
+        have = {i.get("id") for i in items}
+        items += [{"name": r["name"], "route": "", "type": "", "url": r["url"], "lat": r["lat"], "lng": r["lng"]}
+                  for r in providers.rest_areas_near(result["path"]) if r["id"] not in have]
+    except Exception:   # 카카오가 안 되면 내장만
+        pass
+    result["rest_areas"] = restareas.along_route(result["path"], items)
     try:
         result["profile"] = elevation.profile(result["path"])
     except Exception as e:   # 고도를 못 구해도 경로 검색은 성공으로 돌려준다(키·URL은 넣지 않는다)
