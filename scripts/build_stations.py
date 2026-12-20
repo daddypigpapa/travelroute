@@ -130,7 +130,7 @@ def collect(p, pts, fuel):
                         if key(pts[j]) in p["done"][fuel]:
                             p["done"][fuel].remove(key(pts[j]))
                     save(p)
-                    raise SystemExit(f"오피넷 하루 한도로 보임(서울 도심도 빈 결과). {fuel} {len(p['done'][fuel])}/{len(pts)}까지 받음. 내일 다시 돌리면 이어 받는다")
+                    raise SystemExit(f"오피넷 하루 한도로 보임(서울 도심도 빈 결과). {fuel} {sum(key(q) in set(p['done'][fuel]) for q in pts)}/{len(pts)}까지 받음. 내일 다시 돌리면 이어 받는다")
                 if len(empties) >= 3:
                     empties.clear()
             else:
@@ -143,7 +143,7 @@ def collect(p, pts, fuel):
             p["done"][fuel].append(key(pts[i]))
             if n % 50 == 0:
                 save(p)
-                print(f"  {fuel} {len(p['done'][fuel])}/{len(pts)}, 주유소 {len(p['stations'])}", flush=True)
+                print(f"  {fuel} {len(pts) - len(todo) + n + 1}/{len(pts)}, 주유소 {len(p['stations'])}", flush=True)
             time.sleep(max(0, 0.5 - (time.time() - t0)))   # 초당 2번 이하
     save(p)
 
@@ -204,8 +204,11 @@ def main():
     if "--write" not in sys.argv:
         pts = grid() if "--all" in sys.argv else gaps(grid())
         print("격자", len(pts), flush=True)
-        for fuel in FUELS if "--lpg" in sys.argv else FUELS[:1]:
-            collect(p, pts, fuel)
+        try:
+            for fuel in FUELS if "--lpg" in sys.argv else FUELS[:1]:
+                collect(p, pts, fuel)
+        except SystemExit as e:   # 하루 한도: 오늘 받은 것까지는 파일에 반영한다
+            print(e, flush=True)
     write(p)
 
 

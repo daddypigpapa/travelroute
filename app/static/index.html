@@ -392,7 +392,7 @@ const POI = {
   // 주유소: 지금은 오피넷 반경 검색(화면 중심 5km) 실시간. 점을 누르면 그 주유소의 유종별 현재 가격을 한 번 묻는다(/api/gas/<UNI_ID>)
   // 위치는 내장(오피넷 수집분 + 공공데이터 전국주유소표준데이터, scripts/build_stations.py). 가격은 줌 12부터 화면 중심 5km를
   // 오피넷에서 실시간으로 받아 고유번호나 위치(약 100m 안)로 붙이고, 내장에 없는 곳은 더해 그린다
-  gas: {color: '#dc2626', minZoom: 9, metroZoom: 12, maxR: 1e9, local: '/static/stations.json?v=1', priceZoom: 12},
+  gas: {color: '#dc2626', minZoom: 9, metroZoom: 12, maxR: 1e9, local: `/static/stations.json?d=${new Date().toISOString().slice(0, 10)}`, priceZoom: 12},   // 매일 새로 수집해 갱신되므로 날짜로(하루 캐시)
   cvs: {color: '#22c55e', ink: '#052e16', minZoom: 10, maxR: 1e9, local: '/static/cvs.json?v=2'},   // 생활안전지도 편의점 전국(내장)
   // 하나로·숙박: 소상공인시장진흥공단 상가(상권)정보 전국 내장(scripts/build_stores.py)
   hanaro: {color: '#facc15', ink: '#422006', minZoom: 8, maxR: 1e9, local: '/static/hanaro.json?v=1'},

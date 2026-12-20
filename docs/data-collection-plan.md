@@ -99,6 +99,11 @@
 - 공공데이터포털 **전국주유소표준데이터**(5,557곳, 좌표 있음)를 받아 합침 → 5,573곳 내장. 다만 지자체 116곳만 제출해 전국의 약 절반.
 - 그래서 수집 범위를 **표준데이터가 없는 시·군·구의 격자 점**(1,005점)으로 줄였다. 남은 호출 **846번** → 하루 300~400번이면 2~3일. LPG(K015)는 `--lpg`일 때만.
 
+- **매일 자동 실행**(2026-12-20 등록): Windows 작업 스케줄러 `travelroute-opinet-stations`가 매일 01:00에 `scripts\daily_stations.cmd`를 돌린다
+  (그 시각에 꺼져 있었으면 켜진 뒤 곧, 로그인해 있을 때). 하루 한도까지 이어 받고 `app/static/stations.json`을 다시 쓴다. 기록은 `data/opinet/daily.log`.
+  다 받으면 더는 호출하지 않는다. 끄기: `Unregister-ScheduledTask -TaskName travelroute-opinet-stations`
+- 화면은 `stations.json?d=<오늘 날짜>`로 받아 날마다 새 파일을 본다(하루 캐시)
+
 ## 3. 갱신 작업 묶음 (스크립트)
 
 | 스크립트(예정) | 입력 | 출력 | 주기 |
