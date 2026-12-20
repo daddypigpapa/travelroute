@@ -49,7 +49,7 @@
     box-shadow: 0 2px 6px rgba(0,0,0,.15); font: inherit; font-size: 12.6px; font-weight: 600; line-height: 1.4; cursor: pointer; white-space: nowrap;
     transition: transform .15s ease, box-shadow .15s ease, background-color .15s ease, color .15s ease, opacity .12s ease; }
   select.tb { padding: 4px 8px; }
-  .tb[aria-pressed="true"] { background: var(--c, #2563eb); border-color: var(--c, #2563eb); color: #fff; }
+  .tb[aria-pressed="true"] { background: var(--c, #2563eb); border-color: var(--c, #2563eb); color: var(--ink, #fff); }
   #ring { --c: #dc2626; } #wx, #wind { --c: #0284c7; } #trail { --c: #9a3412; } #cont { --c: #8a5a32; } #facBtn { --c: #334155; }
   #facBtn .car { display: inline-block; margin-left: 3px; transition: transform .2s; } #facBtn[aria-expanded="true"] .car { transform: rotate(180deg); }
   /* 시설 드롭다운: 열면 위에서부터 차례로(마지막까지 약 0.5초). 각 줄은 오른쪽 끝 맞춤 */
@@ -368,18 +368,18 @@ $('to3d').onclick = () => app3d.on ? app3d.exit() : app3d.enter();
 // 이름은 그 줌보다 2단계 더 확대해야 점 위에 뜬다(누르면 뜨는 팝업은 늘)
 const POI = {
   gas: {color: '#dc2626', minZoom: 9, metroZoom: 12, maxR: 5},   // 오피넷 반경 검색은 5km까지
-  cvs: {color: '#16a34a', minZoom: 10, maxR: 1e9, local: '/static/cvs.json?v=2'},   // 생활안전지도 편의점 전국(내장)
+  cvs: {color: '#22c55e', ink: '#052e16', minZoom: 10, maxR: 1e9, local: '/static/cvs.json?v=2'},   // 생활안전지도 편의점 전국(내장)
   // 하나로·숙박: 소상공인시장진흥공단 상가(상권)정보 전국 내장(scripts/build_stores.py)
-  hanaro: {color: '#b45309', minZoom: 8, maxR: 1e9, local: '/static/hanaro.json?v=1'},
-  stay: {color: '#7c3aed', minZoom: 10, maxR: 1e9, local: '/static/stay.json?v=1'},
+  hanaro: {color: '#facc15', ink: '#422006', minZoom: 8, maxR: 1e9, local: '/static/hanaro.json?v=1'},
+  stay: {color: '#8b5cf6', minZoom: 10, maxR: 1e9, local: '/static/stay.json?v=1'},
   // 휴게소: 내장 목록(도로공사 좌표 172곳)에, 거기 없는 곳(민자 등)을 카카오 실시간으로 채운다(저장 안 함)
-  rest: {color: '#0369a1', minZoom: 8, maxR: 1e9, local: '/static/restareas.json?v=3', live: {minZoom: 8, maxR: 150}},
-  forest: {color: '#0f766e', minZoom: 8, maxR: 1e9, local: '/static/forests.json?v=1'},
+  rest: {color: '#06b6d4', ink: '#083344', minZoom: 8, maxR: 1e9, local: '/static/restareas.json?v=3', live: {minZoom: 8, maxR: 150}},
+  forest: {color: '#14532d', minZoom: 8, maxR: 1e9, local: '/static/forests.json?v=1'},
   // 생활안전지도(행정안전부) 내장 자료: scripts/build_safemap.py
-  police: {color: '#1d4ed8', minZoom: 9, metroZoom: 11, maxR: 1e9, local: '/static/police.json?v=1'},
-  fire: {color: '#ea580c', minZoom: 9, metroZoom: 11, maxR: 1e9, local: '/static/fire.json?v=1'},
-  pharm: {color: '#db2777', minZoom: 9, metroZoom: 13, maxR: 1e9, local: '/static/pharm.json?v=1'},
-  npcourse: {color: '#65a30d', minZoom: 8, maxR: 1e9, local: '/static/npcourse.json?v=1'}};
+  police: {color: '#1e3a8a', minZoom: 9, metroZoom: 11, maxR: 1e9, local: '/static/police.json?v=1'},
+  fire: {color: '#f97316', minZoom: 9, metroZoom: 11, maxR: 1e9, local: '/static/fire.json?v=1'},
+  pharm: {color: '#f472b6', ink: '#500724', minZoom: 9, metroZoom: 13, maxR: 1e9, local: '/static/pharm.json?v=1'},
+  npcourse: {color: '#78350f', minZoom: 8, maxR: 1e9, local: '/static/npcourse.json?v=1'}};
 // 화면 중심이 특별·광역시인가: 내장 경찰시설(2,995곳, 주소 있음) 중 가장 가까운 곳 주소의 시·도로 가늠한다(외부 호출 없음)
 const METRO = /^(서울특별시|부산광역시|대구광역시|인천광역시|광주광역시|대전광역시|울산광역시)/;
 let metroAt = {key: '', metro: false};
@@ -392,6 +392,8 @@ async function isMetro(v) {
   metroAt = {key, metro: !!best && METRO.test(best.address || '')};
   return metroAt.metro;
 }
+// 시설 색: 마커와 켜진 토글이 같은 색(밝은 색은 글자를 어둡게). 비슷한 색끼리 겹치지 않게 색상·밝기를 고루 나눴다
+for (const [k, c] of Object.entries(POI)) { const b = document.getElementById('poi-' + k); b?.style.setProperty('--c', c.color); if (c.ink) b?.style.setProperty('--ink', c.ink); }
 const zoomOf = async (k, v) => POI[k].metroZoom && await isMetro(v) ? POI[k].metroZoom : POI[k].minZoom;
 const LOCAL = {};
 const poiCanvas = L.canvas({padding: 0.3});   // 시설 점은 캔버스 한 장에(서울 편의점처럼 수천 개여도 가볍게)
@@ -410,17 +412,17 @@ const FUEL = {B027: '휘발유', D047: '경유', K015: 'LPG'};
 const poiState = Object.fromEntries(Object.keys(POI).map(k => [k, {on: false, at: null, items: [], layer: L.layerGroup().addTo(map), busy: false}]));
 function poiHtml(k, it, fuel) {
   const line = (...xs) => xs.filter(Boolean).map(esc).join(' · ');
-  if (k === 'police' || k === 'fire') return `<b>${esc(it.name)}</b> <span style="color:${POI[k].color}">${esc(it.kind)}</span><br><span style="color:#666">${esc(it.address)}</span>${it.tel ? '<br>' + esc(it.tel) : ''}`;
+  if (k === 'police' || k === 'fire') return `<b>${esc(it.name)}</b> <span style="color:${POI[k].ink || POI[k].color}">${esc(it.kind)}</span><br><span style="color:#666">${esc(it.address)}</span>${it.tel ? '<br>' + esc(it.tel) : ''}`;
   if (k === 'pharm') {   // 오늘(한국 시각) 영업시간: hours = 월|화|…|일|공휴일, 각 'HHMM-HHMM'
     const d = (new Date(Date.now() + 9 * 3600e3).getUTCDay() + 6) % 7, h = (it.hours || '').split('|')[d] || '';
     const f = t => t.length === 4 ? t.slice(0, 2) + ':' + t.slice(2) : t, today = h ? h.split('-').map(f).join('~') : '정보 없음';
     return `<b>${esc(it.name)}</b><br>오늘 ${esc(today)}${it.tel ? ' · ' + esc(it.tel) : ''}<br><span style="color:#666">${esc(it.address)}</span>${it.note ? '<br><span style="color:#999">' + esc(it.note) + '</span>' : ''}`;
   }
-  if (k === 'npcourse') return `<b>${esc(it.name)}</b> <span style="color:#65a30d">${esc(it.park)}</span><br>${esc(it.detail)}<br>${line(it.length, it.time, it.difficulty && '난이도 ' + it.difficulty, it.schedule)}${it.tel ? '<br><span style="color:#666">' + esc(it.tel) + '</span>' : ''}`;
-  if (k === 'forest') return `<b>${link(it)}</b> <span style="color:#0f766e">${esc(it.owner)} ${esc(it.kind)}</span><br><span style="color:#666">${esc(it.address)}</span>${it.tel ? '<br>' + esc(it.tel) : ''}`;
+  if (k === 'npcourse') return `<b>${esc(it.name)}</b> <span style="color:${POI.npcourse.color}">${esc(it.park)}</span><br>${esc(it.detail)}<br>${line(it.length, it.time, it.difficulty && '난이도 ' + it.difficulty, it.schedule)}${it.tel ? '<br><span style="color:#666">' + esc(it.tel) + '</span>' : ''}`;
+  if (k === 'forest') return `<b>${link(it)}</b> <span style="color:${POI.forest.color}">${esc(it.owner)} ${esc(it.kind)}</span><br><span style="color:#666">${esc(it.address)}</span>${it.tel ? '<br>' + esc(it.tel) : ''}`;
   if (k === 'rest') return it.route ? `<b>${link({name: it.name + ' 휴게소', url: it.url})}</b><br>${esc(it.route)} · ${esc(it.type)}` : `<b>${link(it)}</b>`;
   if (k === 'gas') return `<b>${esc(it.name)}</b><br>${FUEL[fuel] || ''} ${it.price.toLocaleString()}원 · ${esc(BRAND[it.brand] || it.brand)}`;
-  const sub = k === 'stay' ? ` <span style="color:#7c3aed">${esc(it.kind || (it.category || '').split(' > ').pop())}</span>` : '';
+  const sub = k === 'stay' ? ` <span style="color:${POI.stay.color}">${esc(it.kind || (it.category || '').split(' > ').pop())}</span>` : '';
   return `<b>${link(it)}</b>${sub}<br><span style="color:#666">${esc(it.address)}</span>`;
 }
 function poiView() {
@@ -444,8 +446,9 @@ function poiDraw() {
       if (k === 'gas' && !gasBrands.has(it.brand)) continue;   // 고른 상표만
       L.circleMarker([it.lat, it.lng], {renderer: poiCanvas, radius: 5, color: '#fff', weight: 1.5, fillColor: POI[k].color, fillOpacity: 0.95}).bindPopup(it.html).addTo(st.layer);
       const label = named ? poiName(k, it) : null;
-      all.push({lat: it.lat, lng: it.lng, color: POI[k].color, html: it.html, label});
-      if (label) poiLabels.push({lat: it.lat, lng: it.lng, color: POI[k].color, text: label});
+      const ink = POI[k].ink || POI[k].color;   // 밝은 색(노랑·분홍 등)은 이름 글자를 어둡게
+      all.push({lat: it.lat, lng: it.lng, color: POI[k].color, html: it.html, label, labelColor: ink});
+      if (label) poiLabels.push({lat: it.lat, lng: it.lng, color: ink, text: label});
     }
   }
   app3d.m3d?.setPois?.(app3d.on ? all : []);

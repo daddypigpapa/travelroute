@@ -1447,7 +1447,7 @@ function drawLabels(out, eye) {
     if (boxes.some(o => box[0] < o[2] && box[2] > o[0] && box[1] < o[3] && box[3] > o[1])) continue;
     boxes.push(box); np++;
     ctx.lineWidth = 3; ctx.strokeStyle = 'rgba(255,255,255,.95)'; ctx.strokeText(t, s[0], y);
-    ctx.fillStyle = q.mk.color; ctx.fillText(t, s[0], y);
+    ctx.fillStyle = q.mk.labelColor || q.mk.color; ctx.fillText(t, s[0], y);
   }
   S.lab.shown = n; S.lab.near = nearShown.join('/'); S.lab.hits = hits;
 }
