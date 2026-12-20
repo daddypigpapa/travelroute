@@ -29,6 +29,7 @@ TILE_MAX_AGE = 30 * 86400        # 30일 지나면 새로 받는다(받기 실�
 async def _lifespan(app):
     # B안 3D가 첫 장면에 쓰는 고도 범위표를 미리 만들어 둔다(처음 한 번 약 8초, 뒤로는 새 타일만)
     threading.Thread(target=dem.ranges, daemon=True).start()
+    threading.Thread(target=precompress_static, daemon=True).start()   # 큰 정적 자료를 미리 gzip으로
     threading.Thread(target=providers._kakao_client, daemon=True).start()   # 카카오 첫 연결(인증서 확인)을 미리: 첫 시설 조회가 느리지 않게. API 호출 아님
     # 3D 바탕 그리기는 타일당 0.03~0.3초 CPU라, 한 프로세스(GIL)에서는 확대 한 번에 필요한 수십 장이 줄을 서고
     # 고도·지명 요청까지 뒤로 밀린다(원자료를 내장해 받기 시간이 없어지자 드러났다). 그래서 여러 프로세스에서 그린다
@@ -43,15 +44,37 @@ app = FastAPI(title="여행 루트 대시보드", lifespan=_lifespan)
 
 
 class CachedStatic(StaticFiles):
-    """Leaflet·국경선 파일은 바뀔 일이 거의 없으니 브라우저가 하루 동안 다시 묻지 않게 한다.
-    우리가 고치는 static 바로 아래 .js(3D 엔진·그래프·디버그)는 매번 바뀌었는지 묻는다(no-cache, 안 바뀌면 304).
-    3D 엔진은 버튼을 누를 때 import()로 받아서, 하루 캐시면 강력 새로고침으로도 새 파일이 오지 않았다."""
-    def file_response(self, full_path, *a, **kw):
-        r = super().file_response(full_path, *a, **kw)
+    """정적 파일 캐시·압축.
+    - 주소에 ?v=가 붙은 자료(시설·등산로·고속도로 등)는 판을 올릴 때 v를 바꾸므로 1년 동안 다시 묻지 않는다(immutable)
+    - static 바로 아래 .js(3D 엔진 등)는 매번 바뀌었는지 묻는다(no-cache, 안 바뀌면 304). 나머지는 하루
+    - 같은 자리에 미리 압축한 <파일>.gz가 있고 브라우저가 gzip을 받으면 그것을 보낸다(편의점 5.2MB → 1.0MB 등).
+      .gz는 서버가 켜질 때 만든다(precompress_static)"""
+    def file_response(self, full_path, stat_result, scope, *a, **kw):
         p = Path(full_path)
+        hdrs = dict(scope.get("headers") or [])
+        gz = p.with_name(p.name + ".gz")
+        if b"gzip" in hdrs.get(b"accept-encoding", b"") and gz.exists() and gz.stat().st_mtime >= stat_result.st_mtime:
+            import mimetypes
+            r = FileResponse(gz, media_type=mimetypes.guess_type(p.name)[0] or "application/octet-stream")
+            r.headers["Content-Encoding"] = "gzip"
+            r.headers["Vary"] = "Accept-Encoding"
+        else:
+            r = super().file_response(full_path, stat_result, scope, *a, **kw)
         own = p.suffix == ".js" and p.parent == ROOT / "app" / "static"
-        r.headers["Cache-Control"] = "no-cache" if own else "public, max-age=86400"
+        versioned = b"v=" in (scope.get("query_string") or b"")
+        r.headers["Cache-Control"] = ("public, max-age=31536000, immutable" if versioned and not own
+                                      else "no-cache" if own else "public, max-age=86400")
         return r
+
+
+def precompress_static(min_bytes=50_000):
+    """static의 큰 자료(.json·.bin·.geojson)를 gzip으로 미리 압축해 둔다(원본보다 오래된 .gz만 다시)."""
+    import gzip
+    for p in (ROOT / "app" / "static").iterdir():
+        if p.suffix in (".json", ".bin", ".geojson") and p.stat().st_size >= min_bytes:
+            gz = p.with_name(p.name + ".gz")
+            if not gz.exists() or gz.stat().st_mtime < p.stat().st_mtime:
+                gz.write_bytes(gzip.compress(p.read_bytes(), 6))
 
 
 app.mount("/static", CachedStatic(directory=ROOT / "app" / "static"), name="static")
@@ -256,7 +279,7 @@ _poi_cache, _poi_lock = {}, threading.Lock()
 def api_poi(kind: str, lat: float, lng: float, r: float = 3, fuel: str = "B027"):
     if kind not in POI_KINDS:
         raise HTTPException(400, "알 수 없는 시설")
-    r = max(0.2, min(r, 60.0 if kind == "rest" else 20.0))
+    r = max(0.2, min(r, 150.0 if kind == "rest" else 60.0))
     if kind == "gas":   # 오피넷은 반경 5km까지. 묻는 중심을 격자에 맞춰 보관한 결과가 맞게
         g = 0.01 if r >= 2 else 0.002
         lat, lng = round(lat / g) * g, round(lng / g) * g
@@ -274,19 +297,27 @@ def api_poi(kind: str, lat: float, lng: float, r: float = 3, fuel: str = "B027")
         return out
     dy, dx = r / 111.0, r / (111.0 * math.cos(math.radians(lat)))
     rect = (lng - dx, lat - dy, lng + dx, lat + dy)
-    if kind == "rest":   # 고속도로 휴게소: 한 번에 45곳까지라 넓으면 칸(최대 3×3)으로 나눠 묻는다
-        k = min(3, max(1, math.ceil(r / 25)))
+    def split(query="", category="", keep=lambda p: True):
+        """넓으면 칸(최대 3×3)으로 나눠 동시에 묻는다(카카오는 한 번에 45곳까지). 같은 장소 ID는 한 번만"""
+        k = min(3, max(1, math.ceil(r / 20)))
         subs = [(rect[0] + (rect[2] - rect[0]) * i / k, rect[1] + (rect[3] - rect[1]) * j / k,
                  rect[0] + (rect[2] - rect[0]) * (i + 1) / k, rect[1] + (rect[3] - rect[1]) * (j + 1) / k)
                 for i in range(k) for j in range(k)]
-        with ThreadPoolExecutor(max_workers=len(subs)) as ex:   # 칸들을 동시에(차례로 묻으면 9칸에 약 10초)
-            parts = list(ex.map(lambda sub: providers.places_rect(sub, query="고속도로휴게소"), subs))
+        with ThreadPoolExecutor(max_workers=len(subs)) as ex:
+            parts = list(ex.map(lambda sub: providers.places_rect(sub, category=category, query=query), subs))
         seen, items = set(), []
         for p in (p for part in parts for p in part):
-            if p["category"].endswith("고속도로휴게소") and p["id"] not in seen:
+            if keep(p) and p["id"] not in seen:
                 seen.add(p["id"])
                 items.append(p)
+        return items
+    if kind == "rest":   # 고속도로 휴게소
+        items = split(query="고속도로휴게소", keep=lambda p: p["category"].endswith("고속도로휴게소"))
         return {"kind": kind, "lat": lat, "lng": lng, "r": r, "items": items}
+    if kind == "stay":   # 카카오 숙박(AD5): 호텔·콘도·펜션·모텔 등
+        return {"kind": kind, "lat": lat, "lng": lng, "r": r, "items": split(category="AD5")}
+    if kind == "hanaro":
+        return {"kind": kind, "lat": lat, "lng": lng, "r": r, "items": split(query="하나로마트", keep=lambda p: "하나로" in p["name"])}
     if kind == "cvs":
         items = providers.places_rect(rect, category="CS2")
     elif kind == "stay":   # 카카오 숙박(AD5): 호텔·콘도·펜션·모텔 등

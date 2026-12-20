@@ -383,6 +383,8 @@ export function setHighways(on) { HW_ON = !!on; if (S) render(); }
 // 고속도로와 같은 띠로 줌 11부터 가는 갈색 선. 산이 바뀔 때마다 띠를 다시 만든다(산 하나 = 수백~수천 점)
 const TR_ZOOM = 11, TR_ALL = 14, TR_FILL = hex('#9a3412'), TR_CASE = [1, 1, 1];
 let TR_DATA = null;
+let TR_NAME = null;   // {lat, lng, text}: 등산로 이름(줌 13부터, index.html이 정한다)
+export function setTrailName(n) { TR_NAME = n || null; if (S) render(); }
 export function setTrails(d) { TR_DATA = d || null; if (S) { buildTrails(); render(); } }
 function buildTrails() {
   const h = S.g.tr; h.n = 0; h.nGround = 0;
@@ -1423,6 +1425,29 @@ function drawLabels(out, eye) {
       ctx.fillStyle = d.st[2]; ctx.beginPath(); ctx.moveTo(s[0], s[1] - 6); ctx.lineTo(s[0] - 4, s[1]); ctx.lineTo(s[0] + 4, s[1]); ctx.fill();
       ctx.drawImage(d.sprT.c, q[0], q[1], d.sprT.w, d.sprT.h);
     } else ctx.drawImage(sp.c, top[0], top[1], sp.w, sp.h);
+  }
+  if (TR_NAME) {   // 등산로 이름: 지형 위 그 자리, 지명보다 앞서(겹쳐도) 그린다
+    const [mx, my] = toMerc(TR_NAME.lat, TR_NAME.lng), s = project([mx - S.cam.x, my - S.cam.y, (heightAt(mx, my) + LIFT_M) * S.zScale]);
+    if (s && s[0] > 0 && s[1] > 0 && s[0] < W && s[1] < H) {
+      ctx.font = '700 13px system-ui, sans-serif'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle'; ctx.lineJoin = 'round';
+      ctx.lineWidth = 4; ctx.strokeStyle = 'rgba(255,255,255,.95)'; ctx.strokeText(TR_NAME.text, s[0], s[1]);
+      ctx.fillStyle = '#9a3412'; ctx.fillText(TR_NAME.text, s[0], s[1]);
+      const w = ctx.measureText(TR_NAME.text).width; boxes.push([s[0] - w / 2, s[1] - 9, s[0] + w / 2, s[1] + 9]);
+    }
+  }
+  // 시설 이름(index.html이 줌 규칙대로 label을 붙인 점만): 점 바로 위, 지명과 겹치면 건너뛴다
+  ctx.font = '600 11px system-ui, sans-serif'; ctx.textAlign = 'center'; ctx.textBaseline = 'bottom'; ctx.lineJoin = 'round';
+  let np = 0;
+  for (const q of S.pts || []) {
+    const t = q.mk?.label;
+    if (!t || np >= 300) continue;
+    const s = project(q.pos);
+    if (!s || s[0] < 0 || s[1] < 0 || s[0] > W || s[1] > H) continue;
+    const w = ctx.measureText(t).width + 4, y = s[1] - 8, box = [s[0] - w / 2, y - 13, s[0] + w / 2, y];
+    if (boxes.some(o => box[0] < o[2] && box[2] > o[0] && box[1] < o[3] && box[3] > o[1])) continue;
+    boxes.push(box); np++;
+    ctx.lineWidth = 3; ctx.strokeStyle = 'rgba(255,255,255,.95)'; ctx.strokeText(t, s[0], y);
+    ctx.fillStyle = q.mk.color; ctx.fillText(t, s[0], y);
   }
   S.lab.shown = n; S.lab.near = nearShown.join('/'); S.lab.hits = hits;
 }
