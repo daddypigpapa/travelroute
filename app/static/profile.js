@@ -74,6 +74,7 @@ export function render(profile) {
 
 function blit(W, H, dpr) {
   ctx.setTransform(1, 0, 0, 1, 0, 0);
+  ctx.clearRect(0, 0, cv.width, cv.height);   // 바탕(base)이 투명이라, 지우지 않으면 지난 마우스 선이 비쳐 남는다
   ctx.drawImage(base, 0, 0);
   ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
   if (hoverI == null || !prof) return;
