@@ -834,7 +834,13 @@ setInterval(skyRefresh, 2000);
 if (new URLSearchParams(location.search).get('debug') === '1') import('/static/debug.js');
 
 // 목적지 모달과 결과 창
-const showSide = on => { $('side').hidden = !on; $('showOut').hidden = on || !window.lastPlan; };
+const showSide = on => {
+  $('side').hidden = !on; $('showOut').hidden = on || !window.lastPlan;
+  // 고도 그래프 칸은 결과 창과 함께: 닫으면 지도가 다시 아래 끝까지(잔상이 남지 않게), '결과'로 다시 열면 함께 보인다
+  const prof = on && !!window.lastPlan?.profile?.dist_m?.length;
+  if ($('profile').hidden === prof) { $('profile').hidden = !prof; map.invalidateSize(); }
+  if (!prof) { cursor2d.remove(); app3d.m3d?.showCursor?.(null); }
+};
 // 목적지 검색 창: 버튼으로 열고 닫는다. 바깥을 누르거나 Esc를 누르면 닫힌다
 const tripOpen = open => {
   $('trip').classList.toggle('open', open); $('openTrip').setAttribute('aria-expanded', String(open));
