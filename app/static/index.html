@@ -9,76 +9,202 @@
 <script src="/static/vendor/leaflet.js"></script>
 <style>
   body { margin: 0; font: 14px/1.5 system-ui, sans-serif; display: flex; height: 100vh; }
-  #side { width: 360px; overflow-y: auto; padding: 12px; box-sizing: border-box; border-right: 1px solid #ddd; }
+  /* 결과 창: 평소에는 숨기고, 검색 결과가 나오면 지도 왼쪽 위에 떠 있는 카드로 */
+  #side { position: fixed; left: 12px; top: 56px; bottom: 60px; width: 340px; z-index: 1050; overflow-y: auto;
+    padding: 0 12px 12px; box-sizing: border-box; background: #fff; border: 1px solid #ccc; border-radius: 8px;
+    box-shadow: 0 4px 16px rgba(0,0,0,.2); }
+  #side[hidden] { display: none; }
+  #side .side-h { position: sticky; top: 0; display: flex; justify-content: space-between; align-items: center;
+    margin: 0 -12px; padding: 8px 12px; background: #fff; border-bottom: 1px solid #eee; font-weight: 600; }
+  .x { width: auto; margin: 0; padding: 0 6px; border: 0; background: none; font-size: 18px; line-height: 1; cursor: pointer; color: #555; }
+  /* 왼쪽 위 '목적지' 버튼(2D·3D 모두 지도 위) */
+  #topl { position: absolute; top: 10px; left: 10px; z-index: 1001; display: flex; gap: 4px; }
+  #topl button { width: auto; margin: 0; padding: 6px 14px; border: 1px solid #ccc; border-radius: 18px; background: #fff;
+    box-shadow: 0 2px 6px rgba(0,0,0,.15); font: inherit; font-weight: 600; cursor: pointer; }
+  #topl #showOut { font-weight: 400; }
+  /* 확대·축소 버튼은 오른쪽 아래(줌·축척 표시 위) */
+  .leaflet-bottom.leaflet-right .leaflet-control-zoom { margin-bottom: 40px; }
+  /* 출발·도착 검색 창(모달) */
+  /* 목적지 검색 창: '목적지' 버튼 아래에 붙어 위에서 아래로 펼쳐진다(규칙 프리셋 창과 같은 방식) */
+  #trip { position: fixed; left: 10px; top: 50px; z-index: 1100; width: 360px; max-width: calc(100vw - 20px); box-sizing: border-box;
+    display: grid; grid-template-rows: 0fr; transition: grid-template-rows .3s ease, visibility .3s; visibility: hidden;
+    background: #fff; border: 1px solid #ccc; border-radius: 8px; box-shadow: 0 4px 16px rgba(0,0,0,.2); }
+  #trip.open { grid-template-rows: 1fr; visibility: visible; }
+  #trip .pop-in { overflow: hidden; min-height: 0; }
+  #trip .sbox { display: flex; gap: 4px; margin: 2px 0 4px; }
+  #trip .sbox input { flex: 1; min-width: 0; padding: 7px 9px; border: 1px solid #bbb; border-radius: 6px; font: inherit; }
+  #trip .sbox .go { width: 38px; margin: 0; padding: 0; border: 1px solid #bbb; border-radius: 6px; background: #f8fafc; font-size: 16px; cursor: pointer; }
+  #trip .sug { list-style: none; margin: 0 0 6px; padding: 0; border: 1px solid #e5e7eb; border-radius: 6px; max-height: 360px; overflow-y: auto; }
+  #trip .sug li { display: flex; align-items: baseline; gap: 6px; padding: 6px 9px; cursor: pointer; border-top: 1px solid #f1f5f9; }
+  #trip .sug li:first-child { border-top: 0; }
+  #trip .sug li[aria-selected="true"], #trip .sug li:hover { background: #eff6ff; }
+  #trip .sug .nm { font-weight: 600; } #trip .sug .nm b { color: #2563eb; }
+  #trip .sug .kd { font-size: 11px; color: #fff; background: #94a3b8; border-radius: 8px; padding: 0 6px; flex: none; }
+  #trip .sug .sb { font-size: 12px; color: #6b7280; margin-left: auto; text-align: right; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 55%; }
+  /* 출발지: '루트검색'을 누르면 장소 검색 바로 아래에서 펼쳐진다 */
+  #trip .orig-wrap { display: grid; grid-template-rows: 0fr; transition: grid-template-rows .25s ease; }
+  #trip .orig-wrap.open { grid-template-rows: 1fr; }
+  #trip .orig-wrap > div { overflow: hidden; min-height: 0; }
+  #trip .tbtns { display: flex; gap: 6px; }
+  #trip .tbtns button { flex: 1; margin: 4px 0 0; padding: 8px; border-radius: 6px; border: 1px solid #bbb; font: inherit; font-weight: 600; cursor: pointer; }
+  #trip #tripOk { background: #2563eb; border-color: #2563eb; color: #fff; }
+  #trip #tripRoute[aria-expanded="true"] { background: #eff6ff; border-color: #2563eb; color: #1d4ed8; }
+  .trail-name { white-space: nowrap; transform: translate(-50%, -50%); font: 700 13px system-ui, sans-serif; color: #15803d;
+    text-shadow: 0 0 3px #fff, 0 0 3px #fff, 0 0 3px #fff; pointer-events: none; }
+  #trip form { padding: 0 16px 14px; }
+  #trip .side-h { display: flex; justify-content: space-between; align-items: center; margin: 0 -16px 10px; padding: 10px 16px;
+    border-bottom: 1px solid #eee; font-weight: 600; font-size: 15px; }
+  #trip label input { width: 200px; }
+  #tripMsg { min-height: 1.5em; font-size: 13px; }
   #main { flex: 1; display: flex; flex-direction: column; min-width: 0; }
   #wrap { flex: 1; position: relative; }
   #map, #map3d { position: absolute; inset: 0; background: #aad3df; }
   #map3d { display: none; z-index: 1000; }
-  #ctl { position: absolute; top: 10px; right: 10px; z-index: 1001; display: flex; gap: 4px; }
-  #ctl button, #ctl select { width: auto; margin: 0; padding: 4px 10px; }
+  /* 오른쪽 위 조작 버튼: 기본 줄(반경·날씨·바람·시설·2D/3D·고도 과장)과 '시설' 드롭다운. 모양은 '목적지' 버튼의 90% */
+  #ctl { position: absolute; top: 10px; right: 10px; z-index: 1001; }
+  #ctl .bar { display: flex; gap: 5px; align-items: center; justify-content: flex-end; }
+  .tb { width: auto; margin: 0; padding: 5px 13px; border: 1px solid #ccc; border-radius: 16px; background: #fff; color: #222;
+    box-shadow: 0 2px 6px rgba(0,0,0,.15); font: inherit; font-size: 12.6px; font-weight: 600; line-height: 1.4; cursor: pointer; white-space: nowrap;
+    transition: transform .15s ease, box-shadow .15s ease, background-color .15s ease, color .15s ease, opacity .12s ease; }
+  select.tb { padding: 4px 8px; }
+  .tb[aria-pressed="true"] { background: var(--c, #2563eb); border-color: var(--c, #2563eb); color: var(--ink, #fff); }
+  #ring { --c: #dc2626; } #wx, #wind { --c: #0284c7; } #trail { --c: #15803d; } #cont { --c: #8a5a32; } #facBtn { --c: #334155; }
+  #facBtn .car { display: inline-block; margin-left: 3px; transition: transform .2s; } #facBtn[aria-expanded="true"] .car { transform: rotate(180deg); }
+  /* 시설 드롭다운: 열면 위에서부터 차례로(마지막까지 약 0.5초). 각 줄은 오른쪽 끝 맞춤 */
+  #fac { position: absolute; top: calc(100% + 6px); right: 0; display: flex; flex-direction: column; align-items: flex-end; gap: 5px; pointer-events: none; }
+  #fac .row { display: flex; gap: 5px; align-items: center; pointer-events: none; }   /* 줄의 빈 자리는 지도로 통과 */
+  #fac .item { opacity: 0; transform: translateY(-8px); pointer-events: none; }
+  #fac.open .item { opacity: 1; transform: none; pointer-events: auto; }
+  #fac.anim .item { transition-delay: calc(var(--i) * 32ms); }
+  #fac .tb:hover, #fac .tb:focus-visible { transform: translateX(-3px) scale(1.06); box-shadow: 0 5px 14px rgba(0,0,0,.25); }
+  #fac .tb:not([aria-pressed="true"]):hover { background: #f8fafc; color: var(--c, #222); border-color: var(--c, #999); }
   #profile { height: 120px; border-top: 1px solid #ddd; box-sizing: border-box; }
-  .country { color: #8d7b93; font-size: 15px; white-space: nowrap; }
+  #profile[hidden] { display: none; }   /* 경로가 없으면 숨겨 지도가 화면 아래 끝까지 */
   fieldset { border: 1px solid #ddd; border-radius: 6px; margin: 0 0 10px; padding: 8px; }
   legend { font-weight: 600; }
   label { display: flex; justify-content: space-between; gap: 8px; margin: 3px 0; }
   input, select { width: 150px; }
   button { width: 100%; padding: 8px; margin: 4px 0; }
+  /* 팝업(툴팁)의 닫기 ×: 오른쪽 위 모서리에 작게. 3D 팝업의 ×에는 위의 넓은 버튼 모양이 묻지 않게 */
+  .leaflet-container a.leaflet-popup-close-button { top: 4px; right: 4px; width: 18px; height: 18px; font: 16px/18px Tahoma, Verdana, sans-serif; }
+  .leaflet-popup-content { margin: 10px 24px 10px 12px; }
+  .m3d-popup > button { position: absolute; top: 3px; right: 4px; width: 18px; height: 18px; padding: 0; margin: 0; line-height: 18px; }
   h3 { margin: 14px 0 4px; }
   .c { margin: 2px 0 6px 8px; font-size: 13px; }
   .err { color: #c00; }
-  @media (max-width: 700px) { body { flex-direction: column; } #side { width: 100%; height: 55vh; } }
+  /* 아코디언: 높이를 0fr ↔ 1fr로 바꿔 부드럽게 펼친다 */
+  .acc-h { display: flex; justify-content: space-between; align-items: center; width: 100%; margin: 4px 0 0; padding: 6px 4px;
+    background: none; border: 0; border-top: 1px solid #eee; font: inherit; font-weight: 600; color: #333; cursor: pointer; text-align: left; }
+  .acc-h::after { content: '▾'; transition: transform .2s; }
+  .acc.open > .acc-h::after { transform: rotate(180deg); }
+  .acc-b { display: grid; grid-template-rows: 0fr; transition: grid-template-rows .25s ease; }
+  .acc-b > div { overflow: hidden; }
+  .acc.open > .acc-b { grid-template-rows: 1fr; }
+  #presetBtn { position: fixed; left: 12px; bottom: 12px; z-index: 1100; width: auto; margin: 0; padding: 8px 14px;
+    border: 1px solid #ccc; border-radius: 20px; background: #fff; box-shadow: 0 2px 8px rgba(0,0,0,.15); cursor: pointer; }
+  #presetName { color: #777; }
+  /* 프리셋 창: 버튼 위에 붙어 아래에서 위로 펼쳐진다 */
+  #presetPop { position: fixed; left: 12px; bottom: 56px; z-index: 1100; width: 336px; box-sizing: border-box;
+    display: grid; grid-template-rows: 0fr; transition: grid-template-rows .3s ease, visibility .3s;
+    visibility: hidden; background: #fff; border: 1px solid #ccc; border-radius: 8px; box-shadow: 0 4px 16px rgba(0,0,0,.2); }
+  #presetPop.open { grid-template-rows: 1fr; visibility: visible; }
+  #presetPop .pop-in { overflow: auto; min-height: 0; max-height: calc(100vh - 80px); padding: 0 10px; }
+  #presetPop .pop-in > label:first-child { margin-top: 10px; }
+  #presetPop #save { margin: 8px 0 10px; }
+  /* 우하단 줌·축척 표시 (2D는 Leaflet 출처 위, 3D는 같은 자리) */
+  #zs { position: absolute; right: 8px; bottom: 22px; z-index: 1001; pointer-events: none; display: flex; align-items: flex-end; gap: 8px;
+    padding: 3px 7px; background: rgba(255,255,255,.85); border-radius: 4px; font: 12px/1.3 system-ui, sans-serif; color: #222; }
+  #zs .bar { border: 2px solid #333; border-top: 0; height: 6px; box-sizing: border-box; }
+  #zs .num { font-variant-numeric: tabular-nums; }
+  @media (prefers-reduced-motion: reduce) { .acc-b, #presetPop, .acc-h::after { transition: none; } }
+  @media (max-width: 700px) { #side { left: 8px; right: 8px; width: auto; top: 52px; bottom: 56px; } }
 </style>
 </head>
 <body>
-<div id="side">
-  <fieldset><legend>여행</legend>
-    <label>출발 <input id="origin" placeholder="집 주소나 장소명"></label>
-    <label>도착 <input id="destination" placeholder="강릉역"></label>
-    <label>출발 시각 <input id="depart" type="datetime-local"></label>
-    <label>출발 시 잔량(%) <input id="start_fuel_pct" type="number" value="100"></label>
-  </fieldset>
-  <fieldset><legend>규칙 프리셋</legend>
-    <label>프리셋 <select id="preset"></select></label>
-    <label>경로 <select data-k="route.priority">
-      <option value="RECOMMEND">추천</option><option value="TIME">최단시간</option><option value="DISTANCE">최단거리</option></select></label>
-    <label>유료도로 회피 <input type="checkbox" data-k="route.avoid_toll"></label>
-    <label>유종 <select data-k="vehicle.fuel">
-      <option value="B027">휘발유</option><option value="D047">경유</option><option value="K015">LPG</option></select></label>
-    <label>탱크(L) <input type="number" data-k="vehicle.tank_l"></label>
-    <label>연비(km/L) <input type="number" step="0.1" data-k="vehicle.km_per_l"></label>
-    <label>주유 기준 잔량(%) <input type="number" data-k="fuel.threshold_pct"></label>
-    <label>최대 우회(km) <input type="number" step="0.5" data-k="fuel.max_detour_km"></label>
-    <label>주유 탐색 구간(km) <input type="number" data-k="fuel.search_window_km"></label>
-    <label>브랜드(쉼표) <input data-k="fuel.brands" data-list placeholder="SKE,GSC,HDO,SOL"></label>
-    <label>식사 시각(쉼표) <input data-k="meal.times" data-list></label>
-    <label>식당 반경(km) <input type="number" data-k="meal.radius_km"></label>
-    <label>음식 종류 <input data-k="meal.query" placeholder="예: 국밥"></label>
-    <label>하루 운전 상한(h) <input type="number" step="0.5" data-k="lodging.daily_drive_h"></label>
-    <label>숙소 반경(km) <input type="number" data-k="lodging.radius_km"></label>
-    <label>숙소 종류 <input data-k="lodging.query" placeholder="예: 호텔"></label>
-    <label>다음날 출발 <input type="time" data-k="lodging.next_day_depart"></label>
-    <label>후보 수 <input type="number" data-k="top_n"></label>
-    <button id="save">다른 이름으로 프리셋 저장</button>
-  </fieldset>
-  <button id="go">루트 검색</button>
+<!-- 출발·도착 검색: 왼쪽 위 '목적지' 버튼을 누르면 뜨는 모달. 검색이 되면 닫히고 결과 창이 뜬다 -->
+<div id="trip" role="dialog" aria-labelledby="tripTitle"><div class="pop-in"><form id="tripForm" autocomplete="off">
+  <div class="side-h"><span id="tripTitle">장소 검색</span><button type="button" class="x" id="tripClose" aria-label="닫기">✕</button></div>
+  <div class="sbox"><input id="destination" placeholder="장소·지명·주소·도로명 (초성도 됩니다: ㅅㅎㄹ7ㄱ)" role="combobox" aria-autocomplete="list" aria-controls="sugDest" aria-expanded="false"><button type="submit" class="go" id="destGo" title="검색(엔터)" aria-label="검색">⏎</button></div>
+  <ul class="sug" id="sugDest" role="listbox" hidden></ul>
+  <div class="orig-wrap" id="origWrap"><div>
+    <div class="sbox"><input id="origin" placeholder="출발지 (초성도 됩니다)" role="combobox" aria-autocomplete="list" aria-controls="sugOrig" aria-expanded="false"><button type="button" class="go" id="origGo" title="검색(엔터)" aria-label="출발지 검색">⏎</button></div>
+    <ul class="sug" id="sugOrig" role="listbox" hidden></ul>
+    <div class="acc" id="opts">
+      <button type="button" class="acc-h" aria-expanded="false">옵션</button>
+      <div class="acc-b"><div>
+        <label>출발 시각 <input id="depart" type="datetime-local"></label>
+        <label>출발 시 잔량(%) <input id="start_fuel_pct" type="number" value="100"></label>
+      </div></div>
+    </div>
+  </div></div>
+  <div id="tripMsg" aria-live="polite"></div>
+  <div class="tbtns"><button type="button" id="tripOk">확인</button><button type="button" id="tripRoute" aria-expanded="false">루트검색</button></div>
+</form></div></div>
+<!-- 결과 창: 평소에는 숨김 -->
+<div id="side" hidden>
+  <div class="side-h"><span>경로</span><button type="button" class="x" id="sideClose" aria-label="결과 닫기">✕</button></div>
   <div id="out"></div>
 </div>
+<!-- 규칙 프리셋: 평소에는 왼쪽 아래 떠 있는 버튼만. 누르면 위로 펼쳐지는 창 -->
+<button type="button" id="presetBtn" aria-expanded="false" aria-controls="presetPop">⚙ 규칙 프리셋 <span id="presetName"></span></button>
+<div id="presetPop" role="dialog" aria-label="규칙 프리셋"><div class="pop-in">
+  <label>프리셋 <select id="preset"></select></label>
+  <div class="acc open"><button type="button" class="acc-h" aria-expanded="true">경로</button>
+    <div class="acc-b"><div>
+        <label>경로 <select data-k="route.priority">
+          <option value="RECOMMEND">추천</option><option value="TIME">최단시간</option><option value="DISTANCE">최단거리</option></select></label>
+        <label>유료도로 회피 <input type="checkbox" data-k="route.avoid_toll"></label>
+    </div></div></div>
+  <div class="acc"><button type="button" class="acc-h" aria-expanded="false">차량·주유</button>
+    <div class="acc-b"><div>
+        <label>유종 <select data-k="vehicle.fuel">
+          <option value="B027">휘발유</option><option value="D047">경유</option><option value="K015">LPG</option></select></label>
+        <label>탱크(L) <input type="number" data-k="vehicle.tank_l"></label>
+        <label>연비(km/L) <input type="number" step="0.1" data-k="vehicle.km_per_l"></label>
+        <label>주유 기준 잔량(%) <input type="number" data-k="fuel.threshold_pct"></label>
+        <label>최대 우회(km) <input type="number" step="0.5" data-k="fuel.max_detour_km"></label>
+        <label>주유 탐색 구간(km) <input type="number" data-k="fuel.search_window_km"></label>
+        <label>브랜드(쉼표) <input data-k="fuel.brands" data-list placeholder="SKE,GSC,HDO,SOL"></label>
+    </div></div></div>
+  <div class="acc"><button type="button" class="acc-h" aria-expanded="false">지도 주유소 상표</button>
+    <div class="acc-b"><div><div id="gasBrandBox"></div></div></div></div>
+  <div class="acc"><button type="button" class="acc-h" aria-expanded="false">식사</button>
+    <div class="acc-b"><div>
+        <label>식사 시각(쉼표) <input data-k="meal.times" data-list></label>
+        <label>식당 반경(km) <input type="number" data-k="meal.radius_km"></label>
+        <label>음식 종류 <input data-k="meal.query" placeholder="예: 국밥"></label>
+    </div></div></div>
+  <div class="acc"><button type="button" class="acc-h" aria-expanded="false">숙소·후보</button>
+    <div class="acc-b"><div>
+        <label>하루 운전 상한(h) <input type="number" step="0.5" data-k="lodging.daily_drive_h"></label>
+        <label>숙소 반경(km) <input type="number" data-k="lodging.radius_km"></label>
+        <label>숙소 종류 <input data-k="lodging.query" placeholder="예: 호텔"></label>
+        <label>다음날 출발 <input type="time" data-k="lodging.next_day_depart"></label>
+        <label>후보 수 <input type="number" data-k="top_n"></label>
+    </div></div></div>
+  <button id="save">다른 이름으로 프리셋 저장</button>
+</div></div>
 <div id="main">
   <div id="wrap"><div id="map"></div><div id="map3d"></div>
-    <div id="ctl"><button id="to3d">3D</button>
-      <select id="exag" title="고도 과장"><option>1.0</option><option selected>1.5</option><option>2.0</option></select></div></div>
-  <div id="profile"></div>
+    <div id="topl"><button type="button" id="openTrip" aria-haspopup="dialog" aria-expanded="false" aria-controls="trip">목적지</button><button type="button" id="showOut" hidden>결과</button></div>
+    <div id="ctl"><div class="bar"><button class="tb" id="ring" aria-pressed="false" title="시험용: 산 표시 반경 원 (줌 10 이상)">반경</button><button class="tb" id="wx" aria-pressed="false" title="화면 중심의 강수형태(기상청 단기 육상예보, 육상광역 구역)">날씨</button><button class="tb" id="wind" aria-pressed="false" title="화면 중심의 바람(기상청 초단기실황). 연기 길이가 풍속">바람</button><button class="tb" id="facBtn" aria-expanded="false" title="시설·지도 표시 토글">시설<span class="car">▾</span></button><button class="tb" id="to3d">3D</button><select class="tb" id="exag" title="고도 과장"><option>1.0</option><option selected>1.5</option><option>2.0</option></select><button id="hw" aria-pressed="true" hidden></button></div>
+      <div id="fac"><div class="row"><button class="tb item poi" id="poi-gas" style="--c:#dc2626;--i:0" aria-pressed="false" title="주유소(전국 5,573곳 내장, 가격은 줌 12부터 실시간). 그릴 상표는 규칙 프리셋의 '지도 주유소 상표'에서">주유소</button></div><div class="row"><button class="tb item poi" id="poi-cvs" style="--c:#16a34a;--i:1" aria-pressed="false" title="편의점(생활안전지도 전국 5.5만 곳 내장, 줌 14부터)">편의점</button></div><div class="row"><button class="tb item poi" id="poi-hanaro" style="--c:#b45309;--i:2" aria-pressed="false" title="하나로마트(상가정보 전국 1,090곳 내장, 줌 8부터)">하나로</button></div><div class="row"><button class="tb item poi" id="poi-stay" style="--c:#7c3aed;--i:3" aria-pressed="false" title="숙박(상가정보 전국 7.7만 곳 내장: 펜션·모텔·캠핑·호텔 등, 줌 10부터)">숙박</button></div><div class="row"><button class="tb item poi" id="poi-rest" style="--c:#0369a1;--i:4" aria-pressed="false" title="고속도로 휴게소(한국도로공사 위치 172곳 줌 8부터, 나머지는 줌 10부터 카카오 실시간)">휴게소</button></div><div class="row"><button class="tb item poi" id="poi-forest" style="--c:#0f766e;--i:5" aria-pressed="false" title="자연휴양림·수목원(산림청 212곳, 줌 8부터)">휴양림</button></div><div class="row"><button class="tb item" id="trail" style="--i:6" aria-pressed="false" title="등산로: 화면 중심에 온 산 하나(산림청 자료, 줌 11부터. 국립공원 일부는 빠져 있음)">등산로</button></div><div class="row"><button class="tb item" id="cont" style="--i:7" aria-pressed="false" title="3D 등고선 (줌 12: 100m 간격, 500m마다 굵게. 줌에 따라 200·50·20m)">등고선</button></div><div class="row"><button class="tb item poi" id="poi-police" style="--c:#1d4ed8;--i:8" aria-pressed="false" title="경찰서·지구대·파출소·치안센터(생활안전지도 2,995곳 내장, 줌 11부터)">경찰</button></div><div class="row"><button class="tb item poi" id="poi-fire" style="--c:#ea580c;--i:9" aria-pressed="false" title="소방서·119안전센터 등(생활안전지도 2,136곳 내장, 줌 11부터)">소방</button></div><div class="row"><button class="tb item poi" id="poi-pharm" style="--c:#db2777;--i:10" aria-pressed="false" title="약국(생활안전지도 2.5만 곳 내장, 오늘 영업시간, 줌 13부터)">약국</button></div><div class="row"><button class="tb item poi" id="poi-npcourse" style="--c:#65a30d;--i:11" aria-pressed="false" title="국립공원 탐방코스(생활안전지도 199개, 거리·시간·난이도, 줌 9부터)">탐방코스</button></div></div></div>
+    <div id="zs"><span class="num" id="zsZoom"></span><span><div class="bar" id="zsBar"></div><span class="num" id="zsLen"></span></span></div></div>
+  <div id="profile" hidden></div>
 </div>
 <script>
 // preferCanvas: 경로선(수천 점)·후보 마커를 SVG 대신 캔버스 한 장에 그려 이동·확대가 가볍다
-const map = L.map('map', {minZoom: 6, preferCanvas: true,
+const map = L.map('map', {minZoom: 6, preferCanvas: true, zoomControl: false,
   maxBounds: [[24, 108], [48, 149]], maxBoundsViscosity: 1}).setView([36.3, 128.0], 7);
-// 타일은 우리 서버(/tiles)가 OSM에서 한 번 받아 디스크에 보관한 것을 준다 → 두 번째부터 즉시
-// 상세 타일은 대한민국 범위만 받고, 이웃 나라는 지명 없는 윤곽으로 그린다
-L.tileLayer('/tiles/{z}/{x}/{y}.png', {bounds: [[33.0, 124.5], [38.7, 131.0]], maxZoom: 19,
+L.control.zoom({position: 'bottomright'}).addTo(map);   // 오른쪽 위는 조작 버튼, 왼쪽 위는 '목적지' 버튼 자리
+// 바탕은 3D와 같은 글자 없는 자체 지도(/base, 서버가 벡터 타일에서 그려 디스크에 보관). 지명은 labels2d.js가
+// labelrules.js 규칙대로 골라 그린다(전에는 OSM 표준 지도 그림이라 글자가 박혀 있어 고를 수 없었다).
+// 상세 타일은 대한민국 범위만(독도까지), 이웃 나라는 지명 없는 윤곽으로 그린다
+L.tileLayer('/base/{z}/{x}/{y}.png?v=8', {   // v: 3D(terrain.js BASE_V)와 같은 판. 바탕 그림이 바뀌면 함께 올린다
+  bounds: [[33.0, 124.5], [38.7, 132.0]], maxZoom: 19, maxNativeZoom: 18,
   updateWhenZooming: false,   // 확대 애니메이션 중에는 타일을 요청하지 않고 끝난 뒤 한 번만
   keepBuffer: 4,              // 화면 밖 타일을 넉넉히 남겨 되돌아올 때 다시 받지 않는다
-  attribution: '© OpenStreetMap, Natural Earth'}).addTo(map);
+  attribution: '© OpenStreetMap contributors, OpenFreeMap © OpenMapTiles, Natural Earth'}).addTo(map);
 map.createPane('under').style.zIndex = 150;   // 타일 아래: 북한·중국 등 (휴전선 부근 상세 타일을 가리지 않게)
 map.createPane('over').style.zIndex = 250;    // 타일 위: 일본 (범위 안에 걸친 규슈 지명을 덮는다)
 const under = L.canvas({pane: 'under'}), over = L.canvas({pane: 'over'});
@@ -92,10 +218,10 @@ async function drawNeighbors() {
   L.polygon([[36.2, 136], [36.2, 131.4], [34.85, 129.35], [34.1, 128.9], [31, 127.6], [31, 136]],
     {renderer: over, interactive: false, stroke: false, fillColor: '#aad3df', fillOpacity: 1}).addTo(map);
   draw(['392'], over);                               // 일본
-  for (const [name, at] of [['중국', [36.4, 118]], ['북한', [41.5, 127.8]], ['일본', [35.3, 134]]])
-    L.marker(at, {interactive: false, icon: L.divIcon({className: 'country', html: name, iconSize: null})}).addTo(map);
 }
 drawNeighbors();
+// 지명: 나라 이름은 '북한'만(admin.json), 중국 쪽은 없음, 일본은 대마도·후쿠오카만
+import('/static/labels2d.js').then(m => { window.labels2d = m.initLabels2d(map); });
 window.map2d = map;
 const layer = L.layerGroup().addTo(map);
 let presets = {};
@@ -125,8 +251,26 @@ async function loadPresets(sel) {
   $('preset').innerHTML = Object.keys(presets).map(n => `<option>${n}</option>`).join('');
   if (sel) $('preset').value = sel;
   fill(presets[$('preset').value]);
+  showPresetName();
 }
-$('preset').onchange = () => fill(presets[$('preset').value]);
+$('preset').onchange = () => { fill(presets[$('preset').value]); showPresetName(); };
+function showPresetName() { $('presetName').textContent = `· ${$('preset').value}`; }
+// 아코디언: 머리를 누르면 펼치고 접는다. 프리셋 창 안에서는 한 번에 하나만 펼친다
+for (const h of document.querySelectorAll('.acc-h')) h.onclick = () => {
+  const acc = h.parentElement, open = !acc.classList.contains('open');
+  if (open && acc.closest('#presetPop'))
+    for (const o of acc.parentElement.querySelectorAll(':scope > .acc.open')) {
+      o.classList.remove('open'); o.firstElementChild.setAttribute('aria-expanded', 'false');
+    }
+  acc.classList.toggle('open', open); h.setAttribute('aria-expanded', String(open));
+};
+// 프리셋 창: 버튼으로 열고 닫는다. 바깥을 누르거나 Esc를 누르면 닫힌다
+const setPop = open => { $('presetPop').classList.toggle('open', open); $('presetBtn').setAttribute('aria-expanded', String(open)); };
+$('presetBtn').onclick = () => setPop(!$('presetPop').classList.contains('open'));
+document.addEventListener('pointerdown', e => {
+  if ($('presetPop').classList.contains('open') && !e.target.closest('#presetPop, #presetBtn')) setPop(false);
+});
+document.addEventListener('keydown', e => { if (e.key === 'Escape') setPop(false); });
 $('save').onclick = async () => {
   const name = prompt('프리셋 이름'); if (!name) return;
   const res = await fetch(`/api/presets/${encodeURIComponent(name)}`, {method: 'PUT',
@@ -141,13 +285,17 @@ const link = c => c.url ? `<a href="${esc(c.url)}" target="_blank">${esc(c.name)
 window.planMarkers = d => !d ? [] : [
   ...d.fuel.flatMap(f => f.candidates.map(c => ({lat: c.lat, lng: c.lng, color: '#dc2626', html: `${esc(c.name)} ${c.price}원`}))),
   ...d.meals.flatMap(m => m.candidates.map(c => ({lat: c.lat, lng: c.lng, color: '#16a34a', html: link(c)}))),
-  ...d.lodging.flatMap(l => l.candidates.map(c => ({lat: c.lat, lng: c.lng, color: '#9333ea', html: link(c)})))];
+  ...d.lodging.flatMap(l => l.candidates.map(c => ({lat: c.lat, lng: c.lng, color: '#9333ea', html: link(c)}))),
+  ...(d.rest_areas || []).map(r => ({lat: r.lat, lng: r.lng, color: '#06b6d4',
+    html: `<b>${link({name: r.route ? r.name.replace(/\(.*/, '') + '휴게소' + (r.name.match(/\(.+\)/)?.[0] ?? '') : r.name, url: r.url})}</b><br>출발 ${r.km}km${r.route ? ' · ' + esc(r.route) : ''}`}))];
 window.lastPlan = null;
 window.markers2d = [];
 // 그래프 위 마우스 위치를 2D·3D 지도에 표시
 window.cursor2d = L.circleMarker([0, 0], {radius: 6, color: '#111', fillColor: '#fff', fillOpacity: 1, interactive: false});
 let graph = null;
 function showProfile(d) {
+  const has = !!d.profile?.dist_m?.length;   // 고도 그래프 칸은 경로의 고도가 있을 때만(없으면 지도가 아래 끝까지)
+  if ($('profile').hidden === has) { $('profile').hidden = !has; map.invalidateSize(); }
   const go = pf => { pf.render(d.profile ?? null); };
   if (graph) return graph.then(go);
   graph = import('/static/profile.js').then(pf => {
@@ -170,38 +318,687 @@ const app3d = window.app3d = {m3d: null, on: false,
     app3d.m3d ??= await import(ENGINE_3D);
     app3d.on = true; $('map3d').style.display = 'block'; $('to3d').textContent = '2D';
     const c = map.getCenter(), plan = o.center ? null : lastPlan;
+    app3d.m3d.setRadiusCircle?.(ringOn); app3d.m3d.setHighways?.(hwOn); app3d.m3d.setContours?.(contOn); app3d.m3d.setTrails?.(trailSel?.d); drawRing2d();
     await app3d.m3d.enter({container: $('map3d'), center: o.center || [c.lat, c.lng], zoom: o.zoom ?? map.getZoom(),
       plan, markers: planMarkers(plan), exaggeration: Number($('exag').value)});
+    windShow(); poiDraw(); trailDraw(); skyRefresh(true);
   },
   exit() {
     if (!app3d.on) return null;
     const v = app3d.m3d.exit();
     app3d.on = false; $('map3d').style.display = 'none'; $('to3d').textContent = '3D';
-    if (v) map.setView(v.center, v.zoom, {animate: false});
+    if (v) map.setView(v.center, v.zoom, {animate: false});   // 2D·3D 모두 줌은 정수라 그대로 넘어간다
+    drawRing2d(); windShow(); poiDraw(); trailDraw();
     return v;
   }};
+// 우하단 줌·축척: 2D는 지도 이벤트로, 3D는 켜져 있는 동안 프레임마다 값이 바뀌었을 때만 고친다.
+// 축척 막대는 화면 중앙 기준 1·2·5×10ⁿ m 중 100px 안에 드는 가장 긴 것. 3D는 기울어 있어 앞뒤로 축척이 다르다
+const EARTH = 40075016.686;
+function viewNow() {
+  if (!app3d.on || !app3d.m3d) {
+    const z = map.getZoom(), lat = map.getCenter().lat;
+    return {zoom: z, mpp: EARTH * Math.cos(lat * Math.PI / 180) / (256 * 2 ** z)};
+  }
+  if (app3d.m3d.view) return app3d.m3d.view();
+  const m = app3d.m3d.getMap?.();   // A안(MapLibre): 512px 기준 줌
+  if (!m) return null;
+  const z = m.getZoom(), lat = m.getCenter().lat;
+  return {zoom: z + 1, mpp: EARTH * Math.cos(lat * Math.PI / 180) / (512 * 2 ** z), pitch: m.getPitch()};
+}
+// 시험용 반경 원(오른쪽 위 ◎): 포커스 반경(terrain.js radiusKm와 같다). 줌 10 → 40km, 10.9 → 20km, 11.9 → 10km, 12.8 → 5km,
+// 그 뒤로 한 단계마다 반(19 → 약 78m), 10 미만은 없음
+const radiusKm = z => z < 10 ? 0 : 40 / 2 ** [10.9, 11.9, 12.8, 13.8, 14.8, 15.8, 16.8, 17.8, 18.8].filter(t => z >= t).length;
+const kmText = R => R >= 1 ? `${+R.toFixed(2)}km` : `${Math.round(R * 1000)}m`;
+let ringOn = false, hwOn = true, contOn = false;
+$('cont').onclick = () => { contOn = !contOn; $('cont').setAttribute('aria-pressed', String(contOn)); app3d.m3d?.setContours?.(contOn); };
+$('hw').onclick = () => { hwOn = !hwOn; $('hw').setAttribute('aria-pressed', String(hwOn)); app3d.m3d?.setHighways?.(hwOn); };
+const ring2d = L.circle([0, 0], {radius: 1, color: '#dc2626', weight: 2, dashArray: '8 5', fill: false, interactive: false});
+function drawRing2d() {
+  const R = radiusKm(map.getZoom());
+  if (!ringOn || !R || app3d.on) { ring2d.remove(); return; }
+  ring2d.setLatLng(map.getCenter()).setRadius(R * 1000).addTo(map);
+}
+$('ring').onclick = () => {
+  ringOn = !ringOn; $('ring').setAttribute('aria-pressed', String(ringOn));
+  drawRing2d(); app3d.m3d?.setRadiusCircle?.(ringOn); zsLast = ''; showScale();
+};
+map.on('move zoom', drawRing2d);
+let zsLast = '';
+function showScale() {
+  const v = viewNow();
+  if (!v || !isFinite(v.mpp)) return;
+  let len = 1;
+  for (const n of [1, 2, 5].flatMap(k => [1, 10, 100, 1e3, 1e4, 1e5, 1e6].map(p => k * p)).sort((a, b) => a - b))
+    if (n / v.mpp <= 100) len = n;
+  const px = Math.round(len / v.mpp);
+  const R = ringOn ? radiusKm(v.zoom) : 0;
+  const key = `${v.zoom.toFixed(1)}|${px}|${len}|${Math.round(v.pitch ?? -1)}|${R}`;
+  if (key === zsLast) return;
+  zsLast = key;
+  $('zsZoom').textContent = `줌 ${Math.round(v.zoom)}` + (v.pitch != null ? ` · 기울기 ${Math.round(v.pitch)}°` : '')
+    + (ringOn ? (R ? ` · 반경 ${kmText(R)}` : ' · 반경 없음(줌 10 미만)') : '');
+  $('zsBar').style.width = `${px}px`;
+  $('zsLen').textContent = len >= 1000 ? `${len / 1000} km` : `${len} m`;
+}
+map.on('zoom move resize', showScale);
+(function tick() { if (app3d.on) showScale(); requestAnimationFrame(tick); })();
+map.whenReady(showScale);
 $('to3d').onclick = () => app3d.on ? app3d.exit() : app3d.enter();
+
+// 시설 토글(주유소·편의점·하나로마트): 화면 중심 둘레(2D는 화면 절반 대각선, 3D는 파란 원 반지름 1.5R)를 서버에 묻고
+// 2D는 원 점, 3D는 엔진의 후보 점처럼 그린다(누르면 팝업). 중심이 반경의 1/3 넘게 옮겨지거나 줌이 바뀌면 다시 묻는다.
+// 그 줌보다 멀면 그리지 않는다(카카오는 한 번에 45곳까지라 편의점은 줌 14부터)
+// 시설 토글. minZoom: 보이기 시작하는 줌. metroZoom: 화면 중심이 특별·광역시면 이 줌부터(도심은 촘촘해서).
+// 이름은 그 줌보다 2단계 더 확대해야 점 위에 뜬다(누르면 뜨는 팝업은 늘)
+const POI = {
+  // 주유소: 지금은 오피넷 반경 검색(화면 중심 5km) 실시간. 점을 누르면 그 주유소의 유종별 현재 가격을 한 번 묻는다(/api/gas/<UNI_ID>)
+  // 위치는 내장(오피넷 수집분 + 공공데이터 전국주유소표준데이터, scripts/build_stations.py). 가격은 줌 12부터 화면 중심 5km를
+  // 오피넷에서 실시간으로 받아 고유번호나 위치(약 100m 안)로 붙이고, 내장에 없는 곳은 더해 그린다
+  gas: {color: '#dc2626', minZoom: 9, metroZoom: 12, maxR: 1e9, local: `/static/stations.json?d=${new Date().toISOString().slice(0, 10)}`, priceZoom: 12},   // 매일 새로 수집해 갱신되므로 날짜로(하루 캐시)
+  cvs: {color: '#22c55e', ink: '#052e16', minZoom: 10, maxR: 1e9, local: '/static/cvs.json?v=2'},   // 생활안전지도 편의점 전국(내장)
+  // 하나로·숙박: 소상공인시장진흥공단 상가(상권)정보 전국 내장(scripts/build_stores.py)
+  hanaro: {color: '#facc15', ink: '#422006', minZoom: 8, maxR: 1e9, local: '/static/hanaro.json?v=1'},
+  stay: {color: '#8b5cf6', minZoom: 10, maxR: 1e9, local: '/static/stay.json?v=1'},
+  // 휴게소: 내장 목록(도로공사 좌표 172곳)에, 거기 없는 곳(민자 등)을 카카오 실시간으로 채운다(저장 안 함)
+  rest: {color: '#06b6d4', ink: '#083344', minZoom: 8, maxR: 1e9, local: '/static/restareas.json?v=3', live: {minZoom: 8, maxR: 150}},
+  forest: {color: '#14532d', minZoom: 8, maxR: 1e9, local: '/static/forests.json?v=1'},
+  // 생활안전지도(행정안전부) 내장 자료: scripts/build_safemap.py
+  police: {color: '#1e3a8a', minZoom: 9, metroZoom: 11, maxR: 1e9, local: '/static/police.json?v=1'},
+  fire: {color: '#f97316', minZoom: 9, metroZoom: 11, maxR: 1e9, local: '/static/fire.json?v=1'},
+  pharm: {color: '#f472b6', ink: '#500724', minZoom: 9, metroZoom: 13, maxR: 1e9, local: '/static/pharm.json?v=1'},
+  npcourse: {color: '#78350f', minZoom: 8, maxR: 1e9, local: '/static/npcourse.json?v=1'}};
+// 화면 중심이 특별·광역시인가: 내장 경찰시설(2,995곳, 주소 있음) 중 가장 가까운 곳 주소의 시·도로 가늠한다(외부 호출 없음)
+const METRO = /^(서울특별시|부산광역시|대구광역시|인천광역시|광주광역시|대전광역시|울산광역시)/;
+let metroAt = {key: '', metro: false};
+async function isMetro(v) {
+  const key = `${v.lat.toFixed(2)},${v.lng.toFixed(2)}`;
+  if (metroAt.key === key) return metroAt.metro;
+  const all = await localIn(POI.police.local, v, 1e9);
+  let best = null, bd = 1e9;
+  for (const p of all) { const d = kmBetween(v, p); if (d < bd) { bd = d; best = p; } }
+  metroAt = {key, metro: !!best && METRO.test(best.address || '')};
+  return metroAt.metro;
+}
+// 시설 색: 마커와 켜진 토글이 같은 색(밝은 색은 글자를 어둡게). 비슷한 색끼리 겹치지 않게 색상·밝기를 고루 나눴다
+for (const [k, c] of Object.entries(POI)) { const b = document.getElementById('poi-' + k); b?.style.setProperty('--c', c.color); if (c.ink) b?.style.setProperty('--ink', c.ink); }
+const zoomOf = async (k, v) => POI[k].metroZoom && await isMetro(v) ? POI[k].metroZoom : POI[k].minZoom;
+const LOCAL = {};
+const poiCanvas = L.canvas({padding: 0.3});   // 시설 점은 캔버스 한 장에(서울 편의점처럼 수천 개여도 가볍게)
+let REST_BY_ID = null;   // 내장 휴게소 목록을 카카오 장소 ID로(실시간 결과에서 이미 있는 곳을 빼는 데)
+fetch('/static/restareas.json?v=3').then(r => r.json()).then(j => { REST_BY_ID = new Map(j.items.filter(i => i.id).map(i => [i.id, i])); });
+const R_MERC = 6378137;
+async function localIn(url, v, r) {
+  // 생활안전지도 자료는 [x, y(웹 메르카토르), ...fields] 줄이라 처음 한 번 위경도와 이름 붙은 값으로 바꿔 둔다
+  LOCAL[url] ??= fetch(url).then(x => x.json()).then(j => j.items.map(it => !Array.isArray(it) ? it
+    : Object.assign({lat: (2 * Math.atan(Math.exp(it[1] / R_MERC)) - Math.PI / 2) * 180 / Math.PI, lng: it[0] / R_MERC * 180 / Math.PI},
+      Object.fromEntries((j.fields || ['name', 'address']).map((f, i) => [f, it[i + 2]])))));
+  return (await LOCAL[url]).filter(it => kmBetween(v, it) <= r);
+}
+const BRAND = {SKE: 'SK에너지', GSC: 'GS칼텍스', HDO: 'HD현대오일뱅크', SOL: 'S-OIL', RTO: '자영 알뜰', RTX: '고속도로 알뜰', NHO: '농협 알뜰', ETC: '자가상표', E1G: 'E1', SKG: 'SK가스'};
+const FUEL = {B027: '휘발유', D047: '경유', K015: 'LPG'};
+const poiState = Object.fromEntries(Object.keys(POI).map(k => [k, {on: false, at: null, items: [], layer: L.layerGroup().addTo(map), busy: false}]));
+function poiHtml(k, it, fuel) {
+  const line = (...xs) => xs.filter(Boolean).map(esc).join(' · ');
+  if (k === 'police' || k === 'fire') return `<b>${esc(it.name)}</b> <span style="color:${POI[k].ink || POI[k].color}">${esc(it.kind)}</span><br><span style="color:#666">${esc(it.address)}</span>${it.tel ? '<br>' + esc(it.tel) : ''}`;
+  if (k === 'pharm') {   // 오늘(한국 시각) 영업시간: hours = 월|화|…|일|공휴일, 각 'HHMM-HHMM'
+    const d = (new Date(Date.now() + 9 * 3600e3).getUTCDay() + 6) % 7, h = (it.hours || '').split('|')[d] || '';
+    const f = t => t.length === 4 ? t.slice(0, 2) + ':' + t.slice(2) : t, today = h ? h.split('-').map(f).join('~') : '정보 없음';
+    return `<b>${esc(it.name)}</b><br>오늘 ${esc(today)}${it.tel ? ' · ' + esc(it.tel) : ''}<br><span style="color:#666">${esc(it.address)}</span>${it.note ? '<br><span style="color:#999">' + esc(it.note) + '</span>' : ''}`;
+  }
+  if (k === 'npcourse') return `<b>${esc(it.name)}</b> <span style="color:${POI.npcourse.color}">${esc(it.park)}</span><br>${esc(it.detail)}<br>${line(it.length, it.time, it.difficulty && '난이도 ' + it.difficulty, it.schedule)}${it.tel ? '<br><span style="color:#666">' + esc(it.tel) + '</span>' : ''}`;
+  if (k === 'forest') return `<b>${link(it)}</b> <span style="color:${POI.forest.color}">${esc(it.owner)} ${esc(it.kind)}</span><br><span style="color:#666">${esc(it.address)}</span>${it.tel ? '<br>' + esc(it.tel) : ''}`;
+  if (k === 'rest') return it.route ? `<b>${link({name: it.name + ' 휴게소', url: it.url})}</b><br>${esc(it.route)} · ${esc(it.type)}` : `<b>${link(it)}</b>`;
+  if (k === 'gas') return `<b>${esc(it.name)}</b> <span style="color:#666">${esc(BRAND[it.brand] || it.brand)}${it.lpg ? ' · LPG' : ''}</span><br>`
+    + (it.address ? `<span style="color:#666">${esc(it.address)}</span>${it.tel ? ' · ' + esc(it.tel) : ''}<br>` : '')
+    + `<span class="gas-price" data-id="${esc(it.id || '')}">${it.price ? `${FUEL[fuel] || ''} ${it.price.toLocaleString()}원` : '가격 불러오는 중…'}</span>`;
+  const sub = k === 'stay' ? ` <span style="color:${POI.stay.color}">${esc(it.kind || (it.category || '').split(' > ').pop())}</span>` : '';
+  return `<b>${link(it)}</b>${sub}<br><span style="color:#666">${esc(it.address)}</span>`;
+}
+function poiView() {
+  const v = app3d.on && app3d.m3d?.view?.();
+  // 3D: 파란 원 반지름의 1.5배(줌 10 미만은 원이 없어 화면 거리로 어림)
+  if (v) { const z = Math.round(v.zoom), R = radiusKm(z); return {lat: v.lat, lng: v.lng, zoom: z, r: R ? R * 1.5 : 60 * 2 ** (10 - z)}; }
+  const c = map.getCenter(), b = map.getBounds();
+  return {lat: c.lat, lng: c.lng, zoom: map.getZoom(), r: map.distance(c, b.getNorthEast()) / 1000};
+}
+// 점 위 이름: 그 시설이 보이기 시작하는 줌보다 2단계 더 확대했을 때만(누르면 뜨는 팝업은 늘)
+const poiName = (k, it) => k === 'rest' && it.route ? it.name.replace(/\(.*/, '') + '휴게소' + (it.name.match(/\(.+\)/)?.[0] ?? '') : it.name;
+let poiLabels = [];
+function poiDraw() {
+  const all = [], z = poiView().zoom;
+  poiLabels = [];
+  for (const [k, st] of Object.entries(poiState)) {
+    st.layer.clearLayers();
+    if (!st.on) continue;
+    const named = z >= (st.zmin ?? POI[k].minZoom) + 2;
+    for (const it of st.items) {
+      if (k === 'gas' && !gasBrands.has(it.brand)) continue;   // 고른 상표만
+      L.circleMarker([it.lat, it.lng], {renderer: poiCanvas, radius: 5, color: '#fff', weight: 1.5, fillColor: POI[k].color, fillOpacity: 0.95}).bindPopup(it.html).addTo(st.layer);
+      const label = named ? poiName(k, it) : null;
+      const ink = POI[k].ink || POI[k].color;   // 밝은 색(노랑·분홍 등)은 이름 글자를 어둡게
+      all.push({lat: it.lat, lng: it.lng, color: POI[k].color, html: it.html, label, labelColor: ink});
+      if (label) poiLabels.push({lat: it.lat, lng: it.lng, color: ink, text: label});
+    }
+  }
+  app3d.m3d?.setPois?.(app3d.on ? all : []);
+  if (app3d.on) for (const st of Object.values(poiState)) st.layer.clearLayers();   // 3D에서는 엔진이 그린다
+  poiLabelDraw();
+}
+// 2D 시설 이름: 캔버스 한 장(마우스는 지나간다). 먼저 그린 이름과 겹치면 건너뛴다
+const poiLabelCanvas = Object.assign(document.createElement('canvas'), {style: 'position:absolute;inset:0;width:100%;height:100%;pointer-events:none;z-index:455'});
+map.getContainer().appendChild(poiLabelCanvas);
+function poiLabelDraw() {
+  const c = poiLabelCanvas, size = map.getSize(), dpr = window.devicePixelRatio || 1, g = c.getContext('2d');
+  if (c.width !== Math.round(size.x * dpr) || c.height !== Math.round(size.y * dpr)) { c.width = Math.round(size.x * dpr); c.height = Math.round(size.y * dpr); }
+  g.setTransform(dpr, 0, 0, dpr, 0, 0); g.clearRect(0, 0, size.x, size.y);
+  if (app3d.on || !poiLabels.length) return;
+  g.font = '600 11px system-ui, sans-serif'; g.textAlign = 'center'; g.textBaseline = 'bottom'; g.lineJoin = 'round';
+  const boxes = [];
+  let n = 0;
+  for (const l of poiLabels) {
+    if (n >= 400) break;
+    const p = map.latLngToContainerPoint([l.lat, l.lng]), w = g.measureText(l.text).width + 4, y = p.y - 7;
+    if (p.x < 0 || p.y < 0 || p.x > size.x || p.y > size.y) continue;
+    const box = [p.x - w / 2, y - 13, p.x + w / 2, y];
+    if (boxes.some(o => box[0] < o[2] && box[2] > o[0] && box[1] < o[3] && box[3] > o[1])) continue;
+    boxes.push(box); n++;
+    g.lineWidth = 3; g.strokeStyle = 'rgba(255,255,255,.95)'; g.strokeText(l.text, p.x, y);
+    g.fillStyle = l.color; g.fillText(l.text, p.x, y);
+  }
+}
+map.on('move zoom resize', poiLabelDraw);
+// 주유소 팝업: 가격이 아직 없으면 그 주유소의 유종별 현재 가격을 한 번 묻는다(오피넷 상세 조회)
+const PRODNM = {B027: '휘발유', D047: '경유', B034: '고급휘발유', K015: 'LPG', C004: '등유'};
+async function gasPriceFill(root) {
+  const el = root?.querySelector?.('.gas-price');
+  if (!el || el.dataset.done) return;   // 열 때 한 번: 유종별 현재 가격으로 바꾼다
+  el.dataset.done = 1;
+  if (!el.dataset.id) { el.textContent = '가격: 줌 12 이상에서 화면 가운데 둘레면 표시'; return; }   // 오피넷 번호가 없는 곳(표준데이터)
+  try {
+    const d = await (await fetch(`/api/gas/${encodeURIComponent(el.dataset.id)}`)).json();
+    el.innerHTML = (d.prices || []).map(p => `${esc(PRODNM[p.prodcd] || p.prodcd)} ${Number(p.price).toLocaleString()}원`).join('<br>') || '가격 정보 없음';
+  } catch { el.textContent = '가격을 받지 못함'; }
+}
+map.on('popupopen', e => gasPriceFill(e.popup.getElement()));
+new MutationObserver(ms => { for (const m of ms) for (const n of m.addedNodes) if (n.classList?.contains('m3d-popup')) gasPriceFill(n); })
+  .observe(document.getElementById('map3d'), {childList: true, subtree: true});
+async function poiRefresh(k, force = false) {
+  const st = poiState[k], cfg = POI[k];
+  if (!st.on || st.busy) return;
+  const v = poiView(), btn = $('poi-' + k), zmin = await zoomOf(k, v);
+  st.zmin = zmin;
+  if (v.zoom < zmin) {
+    if (st.items.length) { st.items = []; st.at = null; poiDraw(); }
+    btn.title = btn.title.replace(/ · .*$/, '') + ` · 줌 ${zmin}부터 보입니다`;
+    return;
+  }
+  const r = Math.min(cfg.maxR, Math.max(0.3, v.r));
+  if (!force && st.at && st.at.zoom === v.zoom && kmBetween(st.at, v) < r / 3) return;
+  st.busy = true;
+  try {
+    const fuel = document.querySelector('[data-k="vehicle.fuel"]')?.value || 'B027';
+    if (cfg.local) {
+      const items = await localIn(cfg.local, v, Math.max(r, v.r * 1.2));
+      if (cfg.priceZoom && v.zoom >= cfg.priceZoom) {   // 주유소 가격: 화면 중심 5km를 실시간으로(UNI_ID로 붙인다)
+        try {
+          const d = await (await fetch(`/api/poi?kind=gas&lat=${v.lat.toFixed(5)}&lng=${v.lng.toFixed(5)}&r=5&fuel=${fuel}`)).json();
+          for (const o of d.items || []) {
+            let at = items.findIndex(it => it.id && it.id === o.id);
+            if (at < 0) {   // 고유번호가 없는(표준데이터) 곳: 가장 가까운 내장 주유소(약 100m 안)
+              let bd = 0.1;
+              items.forEach((it, i) => { const km = kmBetween(it, o); if (km < bd) { bd = km; at = i; } });
+            }
+            if (at >= 0) items[at] = {...items[at], id: items[at].id || o.id, price: o.price};
+            else items.push(o);   // 내장 자료에 없는 주유소
+          }
+        } catch (e) { console.warn('주유소 가격 실패', e); }
+      }
+      if (cfg.live && v.zoom >= cfg.live.minZoom) {   // 내장 목록에 없는 곳을 실시간으로 더한다(같은 카카오 장소 ID는 뺀다)
+        try {
+          const lr = Math.min(cfg.live.maxR, Math.max(0.3, v.r));
+          const d = await (await fetch(`/api/poi?kind=${k}&lat=${v.lat.toFixed(5)}&lng=${v.lng.toFixed(5)}&r=${lr.toFixed(2)}`)).json();
+          for (const it of d.items || []) if (!REST_BY_ID?.has(it.id)) items.push(it);
+        } catch (e) { console.warn('휴게소 실시간 실패', e); }
+      }
+      st.at = {lat: v.lat, lng: v.lng, zoom: v.zoom};
+      st.items = items.map(it => ({...it, html: poiHtml(k, it, fuel)}));
+      btn.title = btn.title.replace(/ · .*$/, '') + ` · ${st.items.length}곳`;
+      if (st.on) poiDraw();
+      return;
+    }
+    const res = await fetch(`/api/poi?kind=${k}&lat=${v.lat.toFixed(5)}&lng=${v.lng.toFixed(5)}&r=${r.toFixed(2)}&fuel=${fuel}`);
+    const d = await res.json();
+    if (!res.ok) throw new Error(typeof d.detail === 'string' ? d.detail : res.status);
+    st.at = {lat: v.lat, lng: v.lng, zoom: v.zoom};
+    st.items = d.items.map(it => ({...it, html: poiHtml(k, it, fuel)}));
+    btn.title = btn.title.replace(/ · .*$/, '') + ` · ${st.items.length}곳`;
+    if (st.on) poiDraw();
+  } catch (e) {
+    btn.title = btn.title.replace(/ · .*$/, '') + ` · 받지 못함: ${e.message}`;
+  } finally { st.busy = false; }
+}
+for (const k of Object.keys(POI)) $('poi-' + k).onclick = () => {
+  const st = poiState[k]; st.on = !st.on; $('poi-' + k).setAttribute('aria-pressed', String(st.on));
+  if (st.on) poiRefresh(k, true); else { st.items = []; st.at = null; poiDraw(); }
+};
+
+// '시설' 드롭다운: 열면 토글들이 위에서부터 차례로 나타난다(마지막까지 약 0.5초). 다 나타난 뒤엔 지연을 걷어 호버가 바로 반응하게
+const fac = $('fac');
+$('facBtn').onclick = () => {
+  const open = !fac.classList.contains('open');
+  $('facBtn').setAttribute('aria-expanded', String(open));
+  fac.classList.toggle('anim', open); fac.classList.toggle('open', open);
+  clearTimeout(fac.t); if (open) fac.t = setTimeout(() => fac.classList.remove('anim'), 600);
+};
+
+// 지도에 그릴 주유소 상표: 규칙 프리셋 창 '지도 주유소 상표'의 체크박스. 기본은 SK에너지만, 고른 것은 이 브라우저에 기억한다.
+// '전체'는 다 고르고, 다 골라져 있으면 '전체 해제'. (경로 계산의 주유 브랜드 규칙과는 따로)
+const GAS_BRANDS = [['SKE', 'SK에너지'], ['GSC', 'GS칼텍스'], ['HDO', 'HD현대오일뱅크'], ['SOL', 'S-OIL'], ['RTO', '자영 알뜰'], ['RTX', '고속도로 알뜰'],
+  ['NHO', '농협 알뜰'], ['E1G', 'E1'], ['SKG', 'SK가스'], ['ETC', '자가상표·기타']];
+const GAS_KEY = 'travelroute.gasBrands';
+const gasBrands = new Set((() => { try { const v = JSON.parse(localStorage.getItem(GAS_KEY)); return Array.isArray(v) ? v : ['SKE']; } catch { return ['SKE']; } })());
+const gbox = $('gasBrandBox');
+gbox.innerHTML = GAS_BRANDS.map(([c, n]) => `<label>${esc(n)} <input type="checkbox" data-gb="${c}"></label>`).join('')
+  + '<button type="button" id="gasAll">전체</button>';
+function gasBrandsSync() {
+  for (const b of gbox.querySelectorAll('[data-gb]')) b.checked = gasBrands.has(b.dataset.gb);
+  $('gasAll').textContent = GAS_BRANDS.every(([c]) => gasBrands.has(c)) ? '전체 해제' : '전체';
+  try { localStorage.setItem(GAS_KEY, JSON.stringify([...gasBrands])); } catch {}
+}
+gbox.onchange = e => { const c = e.target.dataset?.gb; if (!c) return; if (e.target.checked) gasBrands.add(c); else gasBrands.delete(c); gasBrandsSync(); poiDraw(); };
+$('gasAll').onclick = () => {
+  if (GAS_BRANDS.every(([c]) => gasBrands.has(c))) gasBrands.clear(); else GAS_BRANDS.forEach(([c]) => gasBrands.add(c));
+  gasBrandsSync(); poiDraw();
+};
+gasBrandsSync();
+setInterval(() => { for (const k of Object.keys(POI)) poiRefresh(k); }, 1500);
+
+// 등산로 토글: 화면 중심에 온 산 하나의 등산로만 그린다(줌 11부터). trails.bin(highways.bin과 같은 꼴, 산 순서)과
+// trails.json(산마다 줄 범위·경계상자)을 한 번 받아 두고, 중심에서 1.5km 안에 길이 있는 산 중 가장 가까운 산을 고른다.
+// 3D는 엔진에 그 산의 줄만 넘기고(setTrails), 2D는 같은 줄을 캔버스 선으로 그린다
+let trailOn = false, TRAILS = null, trailSel = null;
+const TRAIL_NEAR = 1500, TRAIL_ALL = 14;   // 줌 11~13은 주 등산로만, 14부터 샛길(점선)도   // m(메르카토르, 위도 37°에서 실제 약 1.2km)
+const trailLayer = L.layerGroup().addTo(map), trailCanvas = L.canvas({padding: 0.3});
+function trailData() {
+  TRAILS ??= Promise.all([fetch('/static/trails.bin?v=6').then(r => r.arrayBuffer()), fetch('/static/trails.json?v=6').then(r => r.json())]).then(([buf, idx]) => {
+    const dv = new DataView(buf), Ln = dv.getUint32(0, true), P = dv.getUint32(4, true), o = 8 + Ln + (-Ln & 3);
+    const counts = new Uint32Array(buf.slice(o, o + Ln * 4)), xyz = new Int32Array(buf.slice(o + Ln * 4, o + Ln * 4 + P * 12));
+    const kinds = new Uint8Array(buf, 8, Ln).slice(), start = new Uint32Array(Ln);
+    for (let i = 1; i < Ln; i++) start[i] = start[i - 1] + counts[i - 1] * 3;
+    return {counts, xyz, start, kinds, mts: idx.mountains};
+  });
+  return TRAILS;
+}
+const toMercXY = (lat, lng) => { const R = 6378137; return [lng * Math.PI / 180 * R, Math.log(Math.tan(Math.PI / 4 + lat * Math.PI / 360)) * R]; };
+function trailPick(t, x, y) {
+  let best = null, bd = TRAIL_NEAR;
+  for (const m of t.mts) {
+    const [w, s, e, n] = m.box;
+    if (x < w - bd || x > e + bd || y < s - bd || y > n + bd) continue;
+    for (let i = m.a; i < m.a + m.n; i++) {
+      const a = t.start[i];
+      for (let j = 0; j < t.counts[i]; j++) {
+        const d = Math.hypot(t.xyz[a + j * 3] - x, t.xyz[a + j * 3 + 1] - y);
+        if (d < bd) { bd = d; best = m; }
+      }
+    }
+  }
+  return best;
+}
+async function trailUpdate() {
+  const btn = $('trail'), base = btn.title.replace(/ · .*$/, '');
+  const v = trailOn && poiView();
+  if (!v || v.zoom < 11) {
+    trailSel = null; trailLayer.clearLayers(); app3d.m3d?.setTrails?.(null); trailNameShow(0);   // 끄거나 줌이 모자라면 2D·3D 모두 늘 지운다
+    btn.title = trailOn ? base + ' · 줌 11부터 보입니다' : base;
+    return;
+  }
+  const t = await trailData();
+  if (!trailOn) return;
+  const m = trailPick(t, ...toMercXY(v.lat, v.lng)), all = v.zoom >= TRAIL_ALL;
+  if (m === trailSel?.m && (app3d.on || all === trailSel?.all)) return;
+  trailLayer.clearLayers();
+  if (!m) { trailSel = null; app3d.m3d?.setTrails?.(null); btn.title = base + ' · 화면 중심 가까이에 등산로 자료가 있는 산이 없습니다'; return; }
+  // 주 등산로(종류 1) 먼저, 샛길은 뒤에. 엔진은 샛길을 터널 자리(nGround 뒤)에 두고 줌 14부터 가늘게 그린다
+  const lines = [];
+  for (let i = m.a; i < m.a + m.n; i++) lines.push({tunnel: t.kinds[i] !== 1, a: t.start[i], n: t.counts[i]});
+  lines.sort((a, b) => a.tunnel - b.tunnel);
+  trailSel = {m, all, d: {lines, xyz: t.xyz}, name: trailName(m, t)};
+  const nMain = lines.filter(l => !l.tunnel).length;
+  btn.title = `${base} · ${m.name} (주 등산로 ${nMain}줄, 샛길 ${lines.length - nMain}줄은 줌 ${TRAIL_ALL}부터)`;
+  app3d.m3d?.setTrails?.(trailSel.d);
+  trailNameShow(v.zoom);
+  if (app3d.on) return;
+  const R = 6378137;
+  for (const l of lines) {
+    if (l.tunnel && !all) continue;
+    const ll = [];
+    for (let j = 0; j < l.n; j++) {
+      const x = t.xyz[l.a + j * 3], y = t.xyz[l.a + j * 3 + 1];
+      ll.push([(2 * Math.atan(Math.exp(y / R)) - Math.PI / 2) * 180 / Math.PI, x / R * 180 / Math.PI]);
+    }
+    L.polyline(ll, l.tunnel ? {renderer: trailCanvas, color: '#15803d', weight: 1.5, opacity: 0.8, dashArray: '4 4', interactive: false}
+      : {renderer: trailCanvas, color: '#15803d', weight: 2.5, opacity: 0.95, interactive: false}).addTo(trailLayer);
+  }
+}
+// 등산로 이름 '○○산 등산로'(줌 13부터): 그 산 주 등산로 중 가장 긴 줄의 가운데(없으면 가장 긴 줄)에 둔다
+const TRAIL_NAME_ZOOM = 13;
+function trailName(m, t) {
+  let best = null, bl = -1;
+  for (let i = m.a; i < m.a + m.n; i++) {
+    const a = t.start[i], c = t.counts[i];
+    let len = 0;
+    for (let j = 1; j < c; j++) len += Math.hypot(t.xyz[a + j * 3] - t.xyz[a + j * 3 - 3], t.xyz[a + j * 3 + 1] - t.xyz[a + j * 3 - 2]);
+    const score = len * (t.kinds[i] === 1 ? 3 : 1);
+    if (score > bl) { bl = score; best = {a, c, len}; }
+  }
+  if (!best) return null;
+  let acc = 0, x = t.xyz[best.a], y = t.xyz[best.a + 1];   // 길이의 절반 지점
+  for (let j = 1; j < best.c; j++) {
+    const x0 = t.xyz[best.a + j * 3 - 3], y0 = t.xyz[best.a + j * 3 - 2], x1 = t.xyz[best.a + j * 3], y1 = t.xyz[best.a + j * 3 + 1], d = Math.hypot(x1 - x0, y1 - y0);
+    if (acc + d >= best.len / 2) { const f = (best.len / 2 - acc) / (d || 1); x = x0 + (x1 - x0) * f; y = y0 + (y1 - y0) * f; break; }
+    acc += d;
+  }
+  const R = 6378137, base = (m.name || '').split('_')[0].replace(/\s+$/, '');
+  return {lat: (2 * Math.atan(Math.exp(y / R)) - Math.PI / 2) * 180 / Math.PI, lng: x / R * 180 / Math.PI, text: `${base} 등산로`};
+}
+let trailNameMk = null;
+function trailNameShow(z) {
+  const n = trailOn && trailSel?.name && z >= TRAIL_NAME_ZOOM ? trailSel.name : null;
+  app3d.m3d?.setTrailName?.(app3d.on ? n : null);
+  trailNameMk?.remove(); trailNameMk = null;
+  if (n && !app3d.on) trailNameMk = L.marker([n.lat, n.lng], {interactive: false, keyboard: false,
+    icon: L.divIcon({className: 'trail-name', html: esc(n.text), iconSize: null})}).addTo(map);
+}
+map.on('zoomend', () => trailNameShow(map.getZoom()));
+function trailDraw() { trailSel = null; trailLayer.clearLayers(); trailUpdate(); }   // 2D↔3D 전환: 다시 그린다
+map.on('moveend', () => { if (!app3d.on) trailUpdate(); });
+setInterval(() => { if (trailOn && app3d.on) { trailUpdate(); trailNameShow(poiView().zoom); } }, 1000);
+$('trail').onclick = () => {
+  trailOn = !trailOn; $('trail').setAttribute('aria-pressed', String(trailOn));
+  trailDraw();
+};
+
+// 새로고침해도 화면 그대로: 2D는 중심·줌, 3D는 중심·거리·기울기·방위를 브라우저(localStorage)에 1초마다(바뀌었을 때만)
+// 그리고 페이지를 떠날 때 적어 두고, 열 때 되살린다
+const VIEW_KEY = 'travelroute.view';
+let viewSaved = '';
+function saveView() {
+  let v;
+  if (app3d.on && app3d.m3d?.view) {
+    const w = app3d.m3d.view(), c = app3d.m3d.stats()?.cam;
+    if (!w || !c) return;
+    v = {mode: '3d', lat: +w.lat.toFixed(6), lng: +w.lng.toFixed(6), zoom: Math.round(w.zoom), dist: Math.round(c.dist), pitch: +c.pitch.toFixed(4), az: +c.az.toFixed(4)};
+  } else if (!app3d.on) {
+    const c = map.getCenter();
+    v = {mode: '2d', lat: +c.lat.toFixed(6), lng: +c.lng.toFixed(6), zoom: map.getZoom()};
+  } else return;
+  const t = JSON.stringify(v);
+  if (t !== viewSaved) { viewSaved = t; try { localStorage.setItem(VIEW_KEY, t); } catch {} }
+}
+setInterval(saveView, 1000);
+addEventListener('pagehide', saveView);
+(function restoreView() {
+  let v;
+  try { v = JSON.parse(localStorage.getItem(VIEW_KEY)); } catch {}
+  if (!v || !isFinite(v.lat) || !isFinite(v.lng) || !isFinite(v.zoom)) return;
+  viewSaved = JSON.stringify(v);
+  map.setView([v.lat, v.lng], v.zoom, {animate: false});
+  if (v.mode === '3d' && ENGINE_3D === '/static/terrain.js') {
+    app3d.enter({center: [v.lat, v.lng], zoom: v.zoom}).then(() => {
+      const cam = {};
+      for (const k of ['dist', 'pitch', 'az']) if (isFinite(v[k])) cam[k] = v[k];
+      app3d.m3d.setCamera(cam);
+    });
+  }
+})();
+
+// 날씨·풍량(오른쪽 위 토글): 화면 중심 기준으로 서버(기상청)에 묻고, 화면 위 오버레이(weatherfx.js)로 그린다.
+// 중심이 2km 넘게 옮겨지거나 10분이 지나면 다시 묻는다(서버도 30분·10분씩 보관). ?wx=rain|shower|sleet|snow로 강수를 강제(시험용), ?wind=250,6로 바람을 강제
+const WX_KIND = {1: 'rain', 2: 'sleet', 3: 'snow', 4: 'shower'};
+const DIR16 = ['북', '북북동', '북동', '동북동', '동', '동남동', '남동', '남남동', '남', '남남서', '남서', '서남서', '서', '서북서', '북서', '북북서'];
+const wxForce = new URLSearchParams(location.search).get('wx');
+const wx = {on: false, windOn: false, fx: null, at: {wx: null, wind: null}};
+function centerNow() {
+  const v = app3d.on && app3d.m3d?.view?.();
+  if (v) return {lat: v.lat, lng: v.lng, az: v.az || 0, pitch: v.pitch || 0};
+  const c = map.getCenter();
+  return {lat: c.lat, lng: c.lng, az: 0, pitch: 0};
+}
+async function wxFx() { return wx.fx ??= import('/static/weatherfx.js').then(m => { m.mount($('wrap'), centerNow); return window.weatherFx = m; }); }
+const kmBetween = (a, b) => Math.hypot(a.lat - b.lat, (a.lng - b.lng) * Math.cos(a.lat * Math.PI / 180)) * 111;
+async function wxRefresh(kind, force = false) {
+  const c = centerNow(), prev = wx.at[kind];
+  if (!force && prev && kmBetween(prev, c) < 2 && Date.now() - prev.t < 600000) return;
+  wx.at[kind] = {lat: c.lat, lng: c.lng, t: Date.now()};
+  const btn = $(kind === 'wx' ? 'wx' : 'wind');
+  try {
+    const r = await fetch(`/api/${kind === 'wx' ? 'weather' : 'wind'}?lat=${c.lat.toFixed(4)}&lng=${c.lng.toFixed(4)}`);
+    const d = await r.json();
+    if (!r.ok) throw new Error(typeof d.detail === 'string' ? d.detail : r.status);
+    const fx = await wxFx();
+    if (kind === 'wx') {
+      if (!wx.on) return;
+      const k = wxForce || WX_KIND[d.prep] || null;
+      fx.setPrecip(k);
+      btn.textContent = `날씨 · ${wxForce ? {rain: '비', shower: '소나기', sleet: '비/눈', snow: '눈'}[wxForce] + '(시험)' : d.prep_name}`;
+      btn.title = `${d.region_name} · ${d.point} 예보: ${d.wf ?? '-'} (강수확률 ${d.pop ?? '-'}%, ${d.tm_fc?.slice(8, 10)}시 발표)`;
+    } else {
+      if (!wx.windOn) return;
+      const fw = new URLSearchParams(location.search).get('wind')?.split(',').map(Number);   // ?wind=풍향,풍속 (시험용)
+      if (fw?.length === 2) Object.assign(d, {vec: fw[0], wsd: fw[1]});
+      wx.windData = d; windShow();
+      btn.textContent = d.wsd == null ? '풍량 · -' : `풍량 · ${DIR16[Math.round(d.vec / 22.5) % 16]} ${d.wsd}m/s`;
+      btn.title = `초단기실황 ${d.base?.slice(8, 10)}시 · 격자 ${d.nx},${d.ny} · ${d.vec}°에서 불어옴. 연기 길이가 풍속`;
+    }
+  } catch (e) {
+    wx.at[kind] = null;
+    btn.title = `날씨 정보를 받지 못함: ${e.message}`;
+  }
+}
+$('wx').onclick = async () => {
+  wx.on = !wx.on; $('wx').setAttribute('aria-pressed', String(wx.on));
+  if (wx.on) wxRefresh('wx', true);
+  else { $('wx').textContent = '날씨'; (await wx.fx)?.setPrecip(null); }
+};
+$('wind').onclick = async () => {
+  wx.windOn = !wx.windOn; $('wind').setAttribute('aria-pressed', String(wx.windOn));
+  if (wx.windOn) wxRefresh('wind', true);
+  else { $('wind').textContent = '풍량'; wx.windData = null; windShow(); }
+};
+// 바람은 2D에서는 화면 위 연기(weatherfx.js), 3D에서는 엔진 안에서 지형을 타는 연기(terrain.js setWind)
+async function windShow() {
+  const d = wx.windOn ? wx.windData : null, in3d = app3d.on && app3d.m3d?.setWind;
+  (await wx.fx)?.setWind(in3d ? null : d);
+  app3d.m3d?.setWind?.(in3d ? d : null);
+}
+setInterval(() => { if (wx.on) wxRefresh('wx'); if (wx.windOn) wxRefresh('wind'); }, 1500);
 $('exag').onchange = () => app3d.m3d?.setExaggeration(Number($('exag').value));
+// 3D 하늘: 포커스 지역(3D 화면 중심)의 날씨(기상청 단기 육상예보: 하늘 상태·강수형태)로 하늘·구름·안개색을 정한다.
+// 날씨 토글과 상관없이 3D면 늘. 중심이 5km 넘게 옮겨지거나 10분이 지나면 다시 묻는다(서버가 30분 보관). ?wx=, ?sky=DB01~04 는 시험용
+const skyForce = new URLSearchParams(location.search).get('sky');
+let skyAt = null;
+async function skyRefresh(force = false) {
+  if (!app3d.on || !app3d.m3d?.setSky) return;
+  const v = poiView();
+  if (!force && skyAt && kmBetween(skyAt, v) < 5 && Date.now() - skyAt.t < 600000) return;
+  skyAt = {lat: v.lat, lng: v.lng, t: Date.now()};
+  try {
+    const d = await (await fetch(`/api/weather?lat=${v.lat.toFixed(4)}&lng=${v.lng.toFixed(4)}`)).json();
+    const prep = wxForce ? Number(Object.keys(WX_KIND).find(k => WX_KIND[k] === wxForce) || 0) : d.prep;
+    app3d.m3d?.setSky?.({sky: skyForce || d.sky, prep, wf: d.wf, region: d.region_name});
+  } catch (e) { skyAt = null; console.warn('하늘 날씨 실패', e); }
+}
+setInterval(skyRefresh, 2000);
+
 if (new URLSearchParams(location.search).get('debug') === '1') import('/static/debug.js');
 
-$('go').onclick = async () => {
+// 목적지 모달과 결과 창
+const showSide = on => {
+  $('side').hidden = !on; $('showOut').hidden = on || !window.lastPlan;
+  // 고도 그래프 칸은 결과 창과 함께: 닫으면 지도가 다시 아래 끝까지(잔상이 남지 않게), '결과'로 다시 열면 함께 보인다
+  const prof = on && !!window.lastPlan?.profile?.dist_m?.length;
+  if ($('profile').hidden === prof) { $('profile').hidden = !prof; map.invalidateSize(); }
+  if (!prof) { cursor2d.remove(); app3d.m3d?.showCursor?.(null); }
+};
+// 목적지 검색 창: 버튼으로 열고 닫는다. 바깥을 누르거나 Esc를 누르면 닫힌다
+const tripOpen = open => {
+  $('trip').classList.toggle('open', open); $('openTrip').setAttribute('aria-expanded', String(open));
+  if (open) { setPop(false); gazLoad(); $('tripMsg').textContent = ''; setTimeout(() => $('destination').focus(), 50); }
+};
+$('trip').close = () => tripOpen(false);
+$('openTrip').onclick = () => tripOpen(!$('trip').classList.contains('open'));
+$('tripClose').onclick = () => tripOpen(false);
+document.addEventListener('pointerdown', e => { if ($('trip').classList.contains('open') && !e.target.closest('#trip, #openTrip')) tripOpen(false); });
+document.addEventListener('keydown', e => { if (e.key === 'Escape') tripOpen(false); });
+$('sideClose').onclick = () => showSide(false);
+$('showOut').onclick = () => showSide(true);
+// --- 장소 검색(목적지 창) ---------------------------------------------------------------------------
+// 자동완성(최대 10): 내장 지명 색인(gazetteer.json, 전국 5.3만: 시군구·읍면동리·산·호수·섬)으로 초성·앞글자 검색을 하고,
+// 글자가 있으면 서버(/api/search: 카카오 장소·도로명/지번 주소, 실시간)를 더한다. 엔터·⏎(검색)은 맨 위 후보로 확정.
+// '확인'은 확정한 자리를 화면 가운데로. '루트검색'을 누르면 출발지 칸이 펼쳐지고 '확인'은 '가는길'(경로 계산)이 된다
+const CHO = 'ㄱㄲㄴㄷㄸㄹㅁㅂㅃㅅㅆㅇㅈㅉㅊㅋㅌㅍㅎ';
+const isCho = c => CHO.includes(c);
+const syl = c => { const k = c.charCodeAt(0) - 0xAC00; return k >= 0 && k < 11172 ? k : -1; };
+const choOf = c => { const k = syl(c); return k < 0 ? c : CHO[Math.floor(k / 588)]; };
+function hanMatch(name, q) {   // q가 name의 어디서 맞나(-1 없음). 초성(숫자·글자 섞어도), 쓰는 중인 마지막 글자(받침 없이)도 맞춘다
+  const n = name.indexOf(' ') < 0 ? name : name.replace(/\s+/g, ''), L = q.length;
+  outer: for (let i = 0; i + L <= n.length; i++) {
+    for (let j = 0; j < L; j++) {
+      const a = n[i + j], b = q[j];
+      if (a === b) continue;
+      if (isCho(b) && choOf(a) === b) continue;
+      if (j === L - 1) { const ka = syl(a), kb = syl(b); if (ka >= 0 && kb >= 0 && kb % 28 === 0 && Math.floor(ka / 28) === Math.floor(kb / 28)) continue; }
+      continue outer;
+    }
+    return i;
+  }
+  return -1;
+}
+const KIND_KO = {sido: '시·도', si: '시', gun: '군', gu: '구', hgu: '구', em: '읍·면', dong: '동', ri: '리', peak: '산', lake: '호수', bay: '만',
+  island: '섬', hamlet: '마을', neighbourhood: '마을', isolated_dwelling: '마을', suburb: '동네', quarter: '동네', town: '읍', village: '마을', nkc: '도시', road: '도로'};
+const KIND_RANK = {sido: 0, si: 1, gun: 1, gu: 2, hgu: 2, em: 3, dong: 4, ri: 5, peak: 4, island: 5, road: 6, lake: 6};
+let GAZ = null, ADMIN_PTS = null;
+function gazLoad() {
+  GAZ ??= fetch('/static/gazetteer.json?v=2').then(r => r.json()).then(j => j.items.map(([x, y, n, k, e]) => ({
+    name: n, nn: n.replace(/\s+/g, ''), kind: k, ele: e, lat: (2 * Math.atan(Math.exp(y / R_MERC)) - Math.PI / 2) * 180 / Math.PI, lng: x / R_MERC * 180 / Math.PI})));
+  ADMIN_PTS ??= GAZ.then(g => g.filter(d => /^(si|gun|gu|hgu)$/.test(d.kind)));
+  return GAZ;
+}
+async function regionOf(d) {   // 가장 가까운 시·군·구 이름(같은 이름 지명을 가리는 데)
+  let best = '', bd = 1e9;
+  for (const a of await ADMIN_PTS) { const k = kmBetween(d, a); if (k < bd) { bd = k; best = a.name; } }
+  return best;
+}
+async function suggest(q) {
+  q = q.trim();
+  if (!q) return [];
+  // 자음이 하나라도 섞이면(ㅅㅎㄹ7ㄱ) 내장 색인으로만 찾는다(서버 검색은 자음을 모른다)
+  const g = await gazLoad(), qn = q.replace(/\s+/g, ''), onlyCho = [...qn].some(isCho);
+  const local = [];
+  for (const d of g) {
+    const at = hanMatch(d.nn, qn);
+    if (at >= 0) local.push({...d, at});
+  }
+  // 앞글자부터 맞는 것 → 행정구역(시도·시군구·읍면동) → 산은 높은 산부터 → 작은 지명·도로는 지금 지도 가운데에서 가까운 것부터 → 짧은 이름
+  const c0 = map.getCenter(), near = d => /^(road|ri|dong|hamlet|lake|neighbourhood|isolated_dwelling)$/.test(d.kind) ? kmBetween({lat: c0.lat, lng: c0.lng}, d) : 0;
+  for (const d of local) d.near = near(d);
+  local.sort((a, b) => (a.at > 0) - (b.at > 0) || (KIND_RANK[a.kind] ?? 7) - (KIND_RANK[b.kind] ?? 7) || (b.ele || 0) - (a.ele || 0) || a.near - b.near || a.name.length - b.name.length);
+  const loc = local.slice(0, onlyCho ? 10 : 5);
+  for (const d of loc) d.sub = (/^(sido|si|gun|gu|hgu)$/.test(d.kind) ? '' : await regionOf(d)) + (d.ele ? ` ${d.ele}m` : '');
+  for (const d of local.slice(loc.length, 10)) d.sub = await regionOf(d);
+  let remote = [];
+  if (!onlyCho && qn.length >= 1) {
+    const c = map.getCenter();
+    try { remote = (await (await fetch(`/api/search?q=${encodeURIComponent(q)}&lat=${c.lat.toFixed(4)}&lng=${c.lng.toFixed(4)}`)).json()).items || []; } catch {}
+  }
+  const out = [...loc.map(d => ({name: d.name, kind: KIND_KO[d.kind] || '지명', sub: d.sub, lat: d.lat, lng: d.lng}))];
+  for (const r of remote) {
+    if (out.length >= 10) break;
+    if (out.some(o => o.name === r.name && Math.abs(o.lat - r.lat) < 0.01 && Math.abs(o.lng - r.lng) < 0.01)) continue;
+    out.push(r);
+  }
+  for (const d of local.slice(loc.length)) { if (out.length >= 10) break; out.push({name: d.name, kind: KIND_KO[d.kind] || '지명', sub: d.sub || '', lat: d.lat, lng: d.lng}); }
+  return out.slice(0, 10);
+}
+const hl = (name, q) => { const i = hanMatch(name, q.replace(/\s+/g, '')); return i < 0 ? esc(name) : esc(name.slice(0, i)) + '<b>' + esc(name.slice(i, i + q.replace(/\s+/g, '').length)) + '</b>' + esc(name.slice(i + q.replace(/\s+/g, '').length)); };
+const picked = {destination: null, origin: null};
+function searchBox(inputId, listId, goId) {
+  const inp = $(inputId), ul = $(listId), st = {items: [], sel: -1, seq: 0, t: 0};
+  const show = on => { ul.hidden = !on; inp.setAttribute('aria-expanded', String(on)); };
+  const draw = () => {
+    ul.innerHTML = st.items.map((d, i) => `<li role="option" data-i="${i}" aria-selected="${i === st.sel}"><span class="nm">${hl(d.name, inp.value)}</span><span class="kd">${esc(d.kind)}</span><span class="sb">${esc(d.sub || '')}</span></li>`).join('');
+    show(st.items.length > 0);
+  };
+  const run = async () => { const n = ++st.seq, items = await suggest(inp.value); if (n !== st.seq) return null; st.items = items; st.sel = -1; draw(); return items; };
+  const choose = d => {
+    if (!d) { $('tripMsg').innerHTML = '<span class="err">찾지 못했습니다</span>'; return null; }
+    picked[inputId] = d; inp.value = d.name; show(false); $('tripMsg').textContent = d.sub ? `${d.name} · ${d.sub}` : d.name;
+    return d;
+  };
+  inp.addEventListener('input', () => { picked[inputId] = null; clearTimeout(st.t); st.t = setTimeout(run, 150); });
+  inp.addEventListener('keydown', e => {
+    if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+      e.preventDefault(); if (!st.items.length) return;
+      st.sel = (st.sel + (e.key === 'ArrowDown' ? 1 : -1) + st.items.length) % st.items.length; draw();
+    } else if (e.key === 'Enter') { e.preventDefault(); confirm(); }
+    else if (e.key === 'Escape' && !ul.hidden) { e.stopPropagation(); show(false); }
+  });
+  ul.addEventListener('pointerdown', e => { const li = e.target.closest('li'); if (li) { e.preventDefault(); choose(st.items[+li.dataset.i]); } });
+  async function confirm() {   // 엔터·⏎: 고른 후보, 없으면 맨 위 후보로 확정
+    if (picked[inputId] && picked[inputId].name === inp.value) return picked[inputId];
+    clearTimeout(st.t);
+    const items = st.sel >= 0 ? st.items : await run();
+    return choose((items || st.items)[Math.max(st.sel, 0)]);
+  }
+  $(goId).onclick = e => { e.preventDefault(); confirm(); };
+  return {confirm, show};
+}
+const destBox = searchBox('destination', 'sugDest', 'destGo'), origBox = searchBox('origin', 'sugOrig', 'origGo');
+$('tripForm').onsubmit = e => { e.preventDefault(); destBox.confirm(); };
+const selPin = L.circleMarker([0, 0], {radius: 9, color: '#1d4ed8', weight: 3, fillColor: '#fff', fillOpacity: 1, interactive: false});
+function goTo(d) {   // 그 자리를 화면 가운데로(2D는 줌 13 이상으로)
+  if (app3d.on) { app3d.m3d?.flyTo?.(d.lat, d.lng); app3d.m3d?.showCursor?.([d.lng, d.lat]); return; }
+  selPin.setLatLng([d.lat, d.lng]).addTo(map);
+  map.setView([d.lat, d.lng], Math.max(map.getZoom(), 13));
+}
+let routeMode = false;
+$('tripRoute').onclick = () => {
+  routeMode = !routeMode;
+  $('origWrap').classList.toggle('open', routeMode); $('tripRoute').setAttribute('aria-expanded', String(routeMode));
+  $('tripOk').textContent = routeMode ? '가는길' : '확인';
+  if (routeMode) setTimeout(() => $('origin').focus(), 260);
+};
+$('tripOk').onclick = async () => {
+  const d = await destBox.confirm();
+  if (!d) return;
+  if (!routeMode) { goTo(d); return; }
+  const o = $('origin').value.trim() ? (picked.origin && picked.origin.name === $('origin').value ? picked.origin : await origBox.confirm()) : null;
+  if (!o) { $('tripMsg').innerHTML = '<span class="err">출발지를 입력하세요</span>'; $('origin').focus(); return; }
+  $('tripOk').disabled = true; $('tripMsg').textContent = '경로 찾는 중…';
+  try { await search(); } catch (err) { $('tripMsg').innerHTML = `<span class="err">${esc(String(err.message || err))}</span>`; }
+  finally { $('tripOk').disabled = false; }
+};
+async function search() {
   // 화면에서 바꾼 옵션을 임시 프리셋으로 저장해 검색에 쓴다
   await fetch('/api/presets/_현재', {method: 'PUT', headers: {'Content-Type': 'application/json'},
     body: JSON.stringify(collect())});
-  $('out').textContent = '검색 중…';
   const res = await fetch('/api/plan', {method: 'POST', headers: {'Content-Type': 'application/json'},
     body: JSON.stringify({origin: $('origin').value, destination: $('destination').value,
+      origin_ll: picked.origin ? [picked.origin.lng, picked.origin.lat] : null,
+      destination_ll: picked.destination ? [picked.destination.lng, picked.destination.lat] : null,
       depart: $('depart').value, start_fuel_pct: Number($('start_fuel_pct').value), preset: '_현재'})});
   const d = await res.json();
-  if (!res.ok) { $('out').innerHTML = `<p class="err">${esc(typeof d.detail === 'string' ? d.detail : '입력값을 확인하세요')}</p>`; return; }
+  if (!res.ok) { $('tripMsg').innerHTML = `<span class="err">${esc(typeof d.detail === 'string' ? d.detail : '입력값을 확인하세요')}</span>`; return; }
+  $('trip').close();
   layer.clearLayers(); cursor2d.remove();
   window.lastPlan = d;
   const pm = planMarkers(d);
   window.markers2d = pm.map(m => L.circleMarker([m.lat, m.lng], {radius: 6, color: m.color}).bindPopup(m.html).addTo(layer));
   if (app3d.on) app3d.m3d.setPlan(d, pm);
   showProfile(d);
-  const line = L.polyline(d.path.map(([x, y]) => [y, x]), {color: '#2563eb'}).addTo(layer);
-  map.fitBounds(line.getBounds());
+  const line = L.polyline(d.path.map(([x, y]) => [y, x]), {color: '#5b9cf5', weight: 4}).addTo(layer);   // 가는길: 조금 연한 파랑
+  map.fitBounds(line.getBounds(), {paddingTopLeft: [innerWidth > 700 ? 370 : 20, 60], paddingBottomRight: [20, 20]});   // 결과 창에 가리지 않게
   let h = `<h3>요약</h3>${esc(d.origin[2])} → ${esc(d.destination[2])}<br>${d.summary.km}km · 운전 ${Math.floor(d.summary.drive_min/60)}시간 ${d.summary.drive_min%60}분 · ${d.summary.days}일`;
   const num = k => Number(document.querySelector(`[data-k="${k}"]`).value);
   if (!d.lodging.length) h += `<h3>🛏 숙소</h3><div class="c">필요 없음: 운전이 하루 상한 ${num('lodging.daily_drive_h')}시간 이내입니다.</div>`;
@@ -223,9 +1020,17 @@ $('go').onclick = async () => {
     if (!l.candidates.length) h += '<div class="c err">반경 안에 숙소 없음</div>';
     l.candidates.forEach((c, j) => { h += `<div class="c">${j+1}. ${link(c)} · ${c.dist_m}m</div>`; });
   });
+  if (d.rest_areas?.length) {   // 경로가 지나는 고속도로 휴게소(가는 방향)
+    h += `<h3>🅿 고속도로 휴게소 (가는 방향 ${d.rest_areas.length}곳)</h3>`;
+    d.rest_areas.forEach((r, j) => {
+      const nm = r.route ? r.name.replace(/\(.*/, '') + '휴게소' + (r.name.match(/\(.+\)/)?.[0] ?? '') : r.name;
+      h += `<div class="c">${j + 1}. ${link({name: nm, url: r.url})} · 출발 ${r.km}km${r.route ? ' · ' + esc(r.route) : ''}</div>`;
+    });
+  }
   if (d.profile_error) h += `<div class="c err">${esc(d.profile_error)}</div>`;
   $('out').innerHTML = h;
-};
+  showSide(true);
+}
 const now = new Date(); now.setMinutes(now.getMinutes() - now.getTimezoneOffset());
 $('depart').value = now.toISOString().slice(0, 16);
 loadPresets('기본');

@@ -3,6 +3,7 @@
 from pathlib import Path
 
 import ssl
+import threading
 
 import httpx
 
@@ -73,6 +74,68 @@ def geocode(query):
     raise ValueError(f"장소를 찾지 못함: {query}")
 
 
+def search(q, near=None):
+    """자동완성: 카카오 주소 검색(도로명·지번, 최대 5) + 키워드 검색(장소, 최대 10). [{name, sub, kind, lat, lng}]"""
+    c = _kakao_client()
+    out = []
+    r = c.get("https://dapi.kakao.com/v2/local/search/address.json", params={"query": q, "size": 5}, headers=_kakao_headers(), timeout=10)
+    if r.status_code == 200:
+        for d in r.json()["documents"]:
+            road = d.get("road_address") or {}
+            name = road.get("address_name") or d["address_name"]
+            sub = d["address_name"] if road and road.get("address_name") != d["address_name"] else (road.get("building_name") or "")
+            out.append({"name": name, "sub": sub, "kind": "주소", "lat": float(d["y"]), "lng": float(d["x"])})
+    params = {"query": q, "size": 10}
+    if near:
+        params |= {"x": near[0], "y": near[1], "sort": "accuracy"}
+    r = c.get("https://dapi.kakao.com/v2/local/search/keyword.json", params=params, headers=_kakao_headers(), timeout=10)
+    if r.status_code == 200:
+        for d in r.json()["documents"]:
+            out.append({"name": d["place_name"], "sub": d["road_address_name"] or d["address_name"],
+                        "kind": (d["category_name"] or "").split(" > ")[-1] or "장소", "lat": float(d["y"]), "lng": float(d["x"]),
+                        "url": d["place_url"]})
+    return out
+
+
+def access_point(lng, lat, name):
+    """차도가 없는 자리(산 정상 등) 대신 갈 곳: 둘레 10km 안 '<이름> 주차장', 없으면 5km 안 가장 가까운 주차장(카카오 실시간)."""
+    c = _kakao_client()
+    for params in ({"query": f"{name} 주차장", "x": lng, "y": lat, "radius": 10000, "sort": "distance", "size": 5},
+                   {"category_group_code": "PK6", "x": lng, "y": lat, "radius": 5000, "sort": "distance", "size": 5}):
+        kind = "keyword" if "query" in params else "category"
+        r = c.get(f"https://dapi.kakao.com/v2/local/search/{kind}.json", params=params, headers=_kakao_headers(), timeout=10)
+        docs = [d for d in (r.json().get("documents") or []) if "주차장" in d["category_name"] + d["place_name"]] if r.status_code == 200 else None
+        if docs:
+            return float(docs[0]["x"]), float(docs[0]["y"]), f"{name}({docs[0]['place_name']})"
+    raise ValueError(f"{name} 가까이에 차로 갈 수 있는 곳을 찾지 못함")
+
+
+def rest_areas_near(path, step_km=20, half_km=12):
+    """경로를 따라 step_km마다 둘레 사각형(±half_km)에서 카카오 '고속도로휴게소'(실시간, 보관 안 함).
+    도로공사 목록에 없는 민자 고속도로 휴게소를 채우는 데 쓴다. [{id, name, url, lat, lng}]"""
+    import math as _m
+    pts, acc, last = [], 0.0, None
+    for lng, lat in path:
+        if last is not None:
+            acc += _m.hypot((lng - last[0]) * 88.0, (lat - last[1]) * 111.0)
+        if last is None or acc >= step_km:
+            pts.append((lng, lat))
+            acc = 0.0
+        last = (lng, lat)
+    pts.append(tuple(path[-1]))
+    dy = half_km / 111.0
+    rects = [(x - half_km / 88.0, y - dy, x + half_km / 88.0, y + dy) for x, y in pts]
+    from concurrent.futures import ThreadPoolExecutor
+    with ThreadPoolExecutor(max_workers=min(8, len(rects))) as ex:
+        parts = list(ex.map(lambda rc: places_rect(rc, query="고속도로휴게소"), rects))
+    seen, out = set(), []
+    for p in (p for part in parts for p in part):
+        if p["category"].endswith("고속도로휴게소") and p["id"] not in seen:
+            seen.add(p["id"])
+            out.append({"id": p["id"], "name": p["name"], "url": p["url"], "lat": p["lat"], "lng": p["lng"]})
+    return out
+
+
 def directions(origin, dest, priority="RECOMMEND", avoid_toll=False):
     params = {"origin": f"{origin[0]},{origin[1]}", "destination": f"{dest[0]},{dest[1]}",
               "priority": priority}
@@ -100,6 +163,58 @@ def places(pt, radius_m, category, query=""):
              "lng": float(d["x"]), "lat": float(d["y"]),
              "dist_m": int(d["distance"] or 0), "url": d["place_url"]}
             for d in r.json()["documents"]]
+
+
+_KC, _KC_LOCK = None, threading.Lock()
+
+
+def _kakao_client():
+    """연결을 다시 쓰는 카카오 클라이언트(호출마다 TLS 연결을 새로 맺지 않게). 여러 스레드가 함께 써도 된다"""
+    global _KC
+    with _KC_LOCK:
+        if _KC is None:
+            c = httpx.Client(verify=_VERIFY, limits=httpx.Limits(max_connections=20, max_keepalive_connections=20))
+            try:   # 첫 연결을 혼자 먼저 맺는다: 처음부터 여러 스레드가 동시에 맺으면 인증서 확인이 서로 막혀 20초 넘게 걸린다(API 호출 아님)
+                c.head("https://dapi.kakao.com/", timeout=5)
+            except httpx.HTTPError:
+                pass
+            _KC = c
+    return _KC
+
+
+def places_rect(rect, category="", query="", pages=3):
+    """카카오 로컬: 사각형(rect = 서경, 남위, 동경, 북위) 안 장소. 한 쪽 15개씩 최대 pages쪽(카카오 상한 45개)."""
+    url = "https://dapi.kakao.com/v2/local/search/" + ("keyword.json" if query else "category.json")
+    out, seen = [], set()
+    for page in range(1, pages + 1):
+        params = {"rect": ",".join(f"{v:.6f}" for v in rect), "size": 15, "page": page}
+        if query:
+            params["query"] = query
+        if category:
+            params["category_group_code"] = category
+        r = _kakao_client().get(url, params=params, headers=_kakao_headers(), timeout=10)
+        r.raise_for_status()
+        j = r.json()
+        for d in j["documents"]:
+            if d["id"] in seen:
+                continue
+            seen.add(d["id"])
+            out.append({"id": d["id"], "name": d["place_name"], "category": d["category_name"],
+                        "address": d["road_address_name"] or d["address_name"], "phone": d.get("phone", ""),
+                        "lng": float(d["x"]), "lat": float(d["y"]), "url": d["place_url"]})
+        if j["meta"]["is_end"]:
+            break
+    return out
+
+
+def gas_detail(uni_id):
+    """오피넷 주유소 상세: 유종별 현재 가격 [{prodcd, price, date}]"""
+    r = httpx.get("http://www.opinet.co.kr/api/detailById.do",
+                  params={"code": _need("opinet_api", OPINET_KEY), "id": uni_id, "out": "json"}, timeout=10, verify=_VERIFY)
+    r.raise_for_status()
+    oil = (r.json().get("RESULT") or {}).get("OIL") or []
+    return [{"prodcd": p.get("PRODCD"), "price": int(float(p.get("PRICE") or 0)), "date": p.get("TRADE_DT")}
+            for p in (oil[0].get("OIL_PRICE") or [] if oil else [])]
 
 
 def gas_stations(pt, radius_m, fuel_code):

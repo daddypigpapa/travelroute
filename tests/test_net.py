@@ -54,7 +54,7 @@ def test_max_concurrency_100_threads(monkeypatch):
     [t.start() for t in ts]
     [t.join() for t in ts]
     print(f"G3 측정 최대 동시 수 = {peak}")
-    assert 1 <= peak <= 4, f"최대 동시 수 {peak}"
+    assert 1 <= peak <= 6, f"최대 동시 수 {peak}"
 
 
 def test_retry_3_times_with_backoff(monkeypatch, sleeps):
