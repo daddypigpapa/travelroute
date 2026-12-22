@@ -41,7 +41,7 @@ ROADS = [
     ("path", "#f8f4ee", None, 0.5, 14), ("track", "#c9b18a", None, 0.6, 13), ("service", "#ffffff", "#c8c8c8", 0.7, 14),
     ("minor", "#ffffff", "#bdbdbd", 1.0, 12), ("tertiary", "#ffffff", "#9f9f9f", 1.3, 12),
     ("secondary", "#f7fabf", "#8a9530", 1.6, 12), ("primary", "#fcd6a4", "#b07a17", 1.9, 12),
-    ("trunk", "#f9b29c", "#c8573a", 2.1, 12), ("motorway", "#e892a2", "#d1385f", 2.3, 10),
+    ("trunk", "#f9b29c", "#c8573a", 2.1, 12), ("motorway", "#f3c3cc", "#e08a9f", 2.3, 10),
 ]
 ROAD = {r[0]: r for r in ROADS}
 CORE = {"1", "10", "15", "25", "50", "55"}   # 경부·남해·서해안·호남·영동·중앙

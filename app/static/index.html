@@ -49,7 +49,7 @@
   #trip .tbtns button { flex: 1; margin: 4px 0 0; padding: 8px; border-radius: 6px; border: 1px solid #bbb; font: inherit; font-weight: 600; cursor: pointer; }
   #trip #tripOk { background: #2563eb; border-color: #2563eb; color: #fff; }
   #trip #tripRoute[aria-expanded="true"] { background: #eff6ff; border-color: #2563eb; color: #1d4ed8; }
-  .trail-name { white-space: nowrap; transform: translate(-50%, -50%); font: 700 13px system-ui, sans-serif; color: #9a3412;
+  .trail-name { white-space: nowrap; transform: translate(-50%, -50%); font: 700 13px system-ui, sans-serif; color: #15803d;
     text-shadow: 0 0 3px #fff, 0 0 3px #fff, 0 0 3px #fff; pointer-events: none; }
   #trip form { padding: 0 16px 14px; }
   #trip .side-h { display: flex; justify-content: space-between; align-items: center; margin: 0 -16px 10px; padding: 10px 16px;
@@ -68,7 +68,7 @@
     transition: transform .15s ease, box-shadow .15s ease, background-color .15s ease, color .15s ease, opacity .12s ease; }
   select.tb { padding: 4px 8px; }
   .tb[aria-pressed="true"] { background: var(--c, #2563eb); border-color: var(--c, #2563eb); color: var(--ink, #fff); }
-  #ring { --c: #dc2626; } #wx, #wind { --c: #0284c7; } #trail { --c: #9a3412; } #cont { --c: #8a5a32; } #facBtn { --c: #334155; }
+  #ring { --c: #dc2626; } #wx, #wind { --c: #0284c7; } #trail { --c: #15803d; } #cont { --c: #8a5a32; } #facBtn { --c: #334155; }
   #facBtn .car { display: inline-block; margin-left: 3px; transition: transform .2s; } #facBtn[aria-expanded="true"] .car { transform: rotate(180deg); }
   /* 시설 드롭다운: 열면 위에서부터 차례로(마지막까지 약 0.5초). 각 줄은 오른쪽 끝 맞춤 */
   #fac { position: absolute; top: calc(100% + 6px); right: 0; display: flex; flex-direction: column; align-items: flex-end; gap: 5px; pointer-events: none; }
@@ -200,7 +200,7 @@ L.control.zoom({position: 'bottomright'}).addTo(map);   // 오른쪽 위는 조�
 // 바탕은 3D와 같은 글자 없는 자체 지도(/base, 서버가 벡터 타일에서 그려 디스크에 보관). 지명은 labels2d.js가
 // labelrules.js 규칙대로 골라 그린다(전에는 OSM 표준 지도 그림이라 글자가 박혀 있어 고를 수 없었다).
 // 상세 타일은 대한민국 범위만(독도까지), 이웃 나라는 지명 없는 윤곽으로 그린다
-L.tileLayer('/base/{z}/{x}/{y}.png?v=7', {   // v: 3D(terrain.js BASE_V)와 같은 판. 바탕 그림이 바뀌면 함께 올린다
+L.tileLayer('/base/{z}/{x}/{y}.png?v=8', {   // v: 3D(terrain.js BASE_V)와 같은 판. 바탕 그림이 바뀌면 함께 올린다
   bounds: [[33.0, 124.5], [38.7, 132.0]], maxZoom: 19, maxNativeZoom: 18,
   updateWhenZooming: false,   // 확대 애니메이션 중에는 타일을 요청하지 않고 끝난 뒤 한 번만
   keepBuffer: 4,              // 화면 밖 타일을 넉넉히 남겨 되돌아올 때 다시 받지 않는다
@@ -677,8 +677,8 @@ async function trailUpdate() {
       const x = t.xyz[l.a + j * 3], y = t.xyz[l.a + j * 3 + 1];
       ll.push([(2 * Math.atan(Math.exp(y / R)) - Math.PI / 2) * 180 / Math.PI, x / R * 180 / Math.PI]);
     }
-    L.polyline(ll, l.tunnel ? {renderer: trailCanvas, color: '#9a3412', weight: 1.5, opacity: 0.8, dashArray: '4 4', interactive: false}
-      : {renderer: trailCanvas, color: '#9a3412', weight: 2.5, opacity: 0.95, interactive: false}).addTo(trailLayer);
+    L.polyline(ll, l.tunnel ? {renderer: trailCanvas, color: '#15803d', weight: 1.5, opacity: 0.8, dashArray: '4 4', interactive: false}
+      : {renderer: trailCanvas, color: '#15803d', weight: 2.5, opacity: 0.95, interactive: false}).addTo(trailLayer);
   }
 }
 // 등산로 이름 '○○산 등산로'(줌 13부터): 그 산 주 등산로 중 가장 긴 줄의 가운데(없으면 가장 긴 줄)에 둔다
@@ -997,7 +997,7 @@ async function search() {
   window.markers2d = pm.map(m => L.circleMarker([m.lat, m.lng], {radius: 6, color: m.color}).bindPopup(m.html).addTo(layer));
   if (app3d.on) app3d.m3d.setPlan(d, pm);
   showProfile(d);
-  const line = L.polyline(d.path.map(([x, y]) => [y, x]), {color: '#2563eb'}).addTo(layer);
+  const line = L.polyline(d.path.map(([x, y]) => [y, x]), {color: '#5b9cf5', weight: 4}).addTo(layer);   // 가는길: 조금 연한 파랑
   map.fitBounds(line.getBounds(), {paddingTopLeft: [innerWidth > 700 ? 370 : 20, 60], paddingBottomRight: [20, 20]});   // 결과 창에 가리지 않게
   let h = `<h3>요약</h3>${esc(d.origin[2])} → ${esc(d.destination[2])}<br>${d.summary.km}km · 운전 ${Math.floor(d.summary.drive_min/60)}시간 ${d.summary.drive_min%60}분 · ${d.summary.days}일`;
   const num = k => Number(document.querySelector(`[data-k="${k}"]`).value);

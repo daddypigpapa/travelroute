@@ -30,7 +30,7 @@ const H_UNKNOWN = [0, 2000];
 // 고도 타일은 브라우저가 1년 동안 캐시한다. 서버의 고도 값이 바뀌면 올려서 새로 받게 한다(2: 물가 첨탑 걸러냄)
 const DEM_V = 2;
 // 3D 바탕(서버가 벡터 타일로 그림)도 그리는 방식이 바뀌면 올린다
-const BASE_V = 7;
+const BASE_V = 8;
 const OSM_BASE = new URLSearchParams(location.search).get('base') === 'osm';   // 비교용: 글자 박힌 OSM 바탕
 const ZERO_LAYER = 0;   // 고도 텍스처의 0번 층은 쓰지 않고 0으로 둔다(고도 자료 없는 바다·나라 밖)                       // 아직 모르는 뿌리의 고도 범위(m). 자식은 부모 범위를 물려받는다
 
@@ -194,7 +194,7 @@ void main() { vAS = aAS; gl_Position = uMVP * vec4(uEye + (aP - uEye) * (1.0 - u
 const FS_SMOKE = `#version 300 es
 precision mediump float; in vec2 vAS; out vec4 o;
 void main() { float e = 1.0 - vAS.y * vAS.y; o = vec4(0.98, 0.98, 0.99, vAS.x * e * e); }`;
-const ROUTE_RGB = [0x25 / 255, 0x63 / 255, 0xeb / 255], ROUTE_PX = 4, LIFT_M = 8, PT_PX = 13, PICK_PX = 12;
+const ROUTE_RGB = [0x5b / 255, 0x9c / 255, 0xf5 / 255], ROUTE_PX = 4, LIFT_M = 8, PT_PX = 13, PICK_PX = 12;
 const hex = h => [1, 3, 5].map(i => parseInt(h.slice(i, i + 2), 16) / 255);
 
 // --- 행렬 (열 우선) ---
@@ -368,7 +368,7 @@ function setup(gl) {
 // 들어 있어(약 6만 점, 띠 삼각형 약 14만) 확대 중에도 흐려지지 않는다. 지표 높이를 따라 만들어(다리는 양 끝을 곧게)
 // 늘 지표 위에 있고, 터널은 지표 위에 흐리게 그린다. 산 표시 반경의 2배 밖은 지운다(FAR). 줄과 줄 사이는 퇴화 삼각형으로 이어 그리기 한 번(지상·다리), 한 번(터널)
 const HW_ZOOM = 10, HW_ORIGIN = [14.2e6, 4.3e6];   // 띠 좌표는 이 점 기준(f32 정밀도)
-const HW_FILL = hex('#e892a2'), HW_CASE = hex('#c8385a');   // 바탕 지도의 고속도로 색(basemap.py)
+const HW_FILL = hex('#f3c3cc'), HW_CASE = hex('#e08a9f');   // 바탕 지도의 고속도로 색(basemap.py)
 const HW_PULL = 0.004;
 let HIGHWAYS = null, HW_ON = true;
 // 시설 점(주유소·편의점·하나로마트 토글): [{lat, lng, color, html}]. 후보 점과 같이 그리고 누르면 팝업
@@ -381,7 +381,7 @@ export function setContours(on) { CONTOURS = !!on; if (S) render(); }
 export function setHighways(on) { HW_ON = !!on; if (S) render(); }
 // 등산로(토글, 산림청 자료): index.html이 화면 중심에 온 산 하나의 줄만 골라 {lines, xyz}(highways.bin과 같은 꼴)로 넘긴다.
 // 고속도로와 같은 띠로 줌 11부터 가는 갈색 선. 산이 바뀔 때마다 띠를 다시 만든다(산 하나 = 수백~수천 점)
-const TR_ZOOM = 11, TR_ALL = 14, TR_FILL = hex('#9a3412'), TR_CASE = [1, 1, 1];
+const TR_ZOOM = 11, TR_ALL = 14, TR_FILL = hex('#15803d'), TR_CASE = [1, 1, 1];
 let TR_DATA = null;
 let TR_NAME = null;   // {lat, lng, text}: 등산로 이름(줌 13부터, index.html이 정한다)
 export function setTrailName(n) { TR_NAME = n || null; if (S) render(); }
@@ -1431,7 +1431,7 @@ function drawLabels(out, eye) {
     if (s && s[0] > 0 && s[1] > 0 && s[0] < W && s[1] < H) {
       ctx.font = '700 13px system-ui, sans-serif'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle'; ctx.lineJoin = 'round';
       ctx.lineWidth = 4; ctx.strokeStyle = 'rgba(255,255,255,.95)'; ctx.strokeText(TR_NAME.text, s[0], s[1]);
-      ctx.fillStyle = '#9a3412'; ctx.fillText(TR_NAME.text, s[0], s[1]);
+      ctx.fillStyle = '#15803d'; ctx.fillText(TR_NAME.text, s[0], s[1]);
       const w = ctx.measureText(TR_NAME.text).width; boxes.push([s[0] - w / 2, s[1] - 9, s[0] + w / 2, s[1] + 9]);
     }
   }
